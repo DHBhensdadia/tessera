@@ -50,6 +50,19 @@ def term() -> Snapshot:
     return Institution().snapshot()
 
 
+#: Two labs in the one room at the one time. Different instructors and different batches, so it
+#: is a room clash and nothing else — which is what lets a mutation prove one rule fires.
+CLASHING = Institution(
+    assignments=(
+        *(a for a in Institution().assignments if a.session_id != LAB_B),
+        Assignment(session_id=LAB_B, start_slot=2, room_id=LAB),
+    )
+).snapshot()
+
+THE_LAB = grid.Subject(kind=grid.Pivot.ROOM, id=int(LAB), name="Computer Lab")
+THE_HALL = grid.Subject(kind=grid.Pivot.ROOM, id=int(HALL), name="Main Hall")
+
+
 def week_of(term: Snapshot, by: grid.Pivot, name: str) -> grid.Week:
     for subject in grid.subjects(term, NAMES, by):
         if subject.name == name:
@@ -58,7 +71,9 @@ def week_of(term: Snapshot, by: grid.Pivot, name: str) -> grid.Week:
 
 
 def blocks(week: grid.Week) -> list[grid.Block]:
-    return [cell.block for row in week.rows for cell in row.cells if cell.block is not None]
+    """Every block drawn, from every cell. A cell holds a list — two in one is a clash, and a
+    helper that read `cell.blocks[0]` would hide exactly the defect this suite now covers."""
+    return [block for row in week.rows for cell in row.cells for block in cell.blocks]
 
 
 class TestWhoseWeekItIs:
@@ -180,34 +195,101 @@ class TestWhatIsWrongWithIt:
     def test_a_clash_marks_both_sides(self) -> None:
         """Two labs in one room at one time. Different instructors and different batches, so
         it is a room clash and nothing else."""
-        clashing = Institution(
-            assignments=(
-                *(a for a in Institution().assignments if a.session_id != LAB_B),
-                Assignment(session_id=LAB_B, start_slot=2, room_id=LAB),
-            )
-        ).snapshot()
-
-        broken = grid.broken_by_session(clashing)
+        broken = grid.broken_by_session(CLASHING)
 
         assert set(broken) == {LAB_A, LAB_B}
         assert all("room" in rule for rules in broken.values() for rule in rules)
 
+    def test_both_sides_are_drawn(self) -> None:
+        """The guard that earns its name.
+
+        Until 5.1 `week` keyed its blocks by start slot, so the second of two placements at one
+        time replaced the first: the validator reported both and the grid drew one. The test
+        beside this one passed throughout, because `all(block.is_broken)` over a single block
+        is true — a guard named for both sides that could only ever see one.
+        """
+        week = grid.week(CLASHING, NAMES, THE_LAB, grid.broken_by_session(CLASHING))
+        drawn = blocks(week)
+
+        assert {block.session_id for block in drawn} == {int(LAB_A), int(LAB_B)}
+        assert week.blocks == 2
+        assert week.clashes == 1
+
+    def test_the_clash_is_one_cell_holding_two(self) -> None:
+        """Which is what makes it visible as a clash rather than as two ordinary sessions."""
+        week = grid.week(CLASHING, NAMES, THE_LAB, grid.broken_by_session(CLASHING))
+        crowded = [cell for row in week.rows for cell in row.cells if cell.is_clash]
+
+        assert len(crowded) == 1
+        assert crowded[0].slot == 2
+        # A table cell cannot be both spanned through and started in, so a contested cell takes
+        # one row and nothing beneath it is swallowed.
+        assert crowded[0].span == 1
+        assert not any(cell.covered for row in week.rows for cell in row.cells)
+
     def test_a_marked_block_says_which_rule(self) -> None:
-        clashing = Institution(
+        week = grid.week(CLASHING, NAMES, THE_LAB, grid.broken_by_session(CLASHING))
+        drawn = blocks(week)
+
+        assert len(drawn) == 2
+        assert all(block.is_broken for block in drawn)
+        assert all("room" in rule for block in drawn for rule in block.broken_rules)
+
+
+class TestOneSessionInsideAnothersSpan:
+    """The second half of the same defect, and the one that made two consumers disagree.
+
+    A two-hour lecture at 09:00 and a one-hour lab at 10:00, both in the hall. The cell at
+    10:00 used to carry a block *and* `covered`; `_week.html` skips covered cells and the grid
+    route did not, so the lab went over the wire and was never drawn on the page.
+    """
+
+    @pytest.fixture
+    def overlapping(self) -> Snapshot:
+        return Institution(
             assignments=(
-                *(a for a in Institution().assignments if a.session_id != LAB_B),
-                Assignment(session_id=LAB_B, start_slot=2, room_id=LAB),
+                *(a for a in Institution().assignments if a.session_id not in {LECTURE, LAB_A}),
+                Assignment(session_id=LECTURE, start_slot=0, room_id=HALL),
+                Assignment(session_id=LAB_A, start_slot=1, room_id=HALL),
             )
         ).snapshot()
 
-        week = grid.week(
-            clashing,
-            NAMES,
-            grid.Subject(kind=grid.Pivot.ROOM, id=int(LAB), name="Computer Lab"),
-            grid.broken_by_session(clashing),
-        )
+    def test_both_are_drawn(self, overlapping: Snapshot) -> None:
+        week = grid.week(overlapping, NAMES, THE_HALL, grid.broken_by_session(overlapping))
 
-        assert all(block.is_broken for block in blocks(week))
+        assert {block.session_id for block in blocks(week)} == {int(LECTURE), int(LAB_A)}
+
+    def test_the_lecture_stops_where_the_lab_starts(self, overlapping: Snapshot) -> None:
+        """It is still a two-hour lecture — `Block.duration_slots` says so — and the *table*
+        gives it one row, because the row beneath it is somebody else's."""
+        week = grid.week(overlapping, NAMES, THE_HALL)
+        first = week.rows[0].cells[0]
+
+        assert [block.session_id for block in first.blocks] == [int(LECTURE)]
+        assert first.blocks[0].duration_slots == 2
+        assert first.span == 1
+
+    def test_no_cell_is_both_covered_and_started_in(self, overlapping: Snapshot) -> None:
+        """What makes the two renderers agree by construction. A page that skips covered cells
+        and a route that ignores them then draw the same set, whatever either remembers."""
+        week = grid.week(overlapping, NAMES, THE_HALL)
+
+        assert not any(cell.covered and cell.blocks for row in week.rows for cell in row.cells)
+
+    def test_the_route_and_the_page_draw_the_same_blocks(self, overlapping: Snapshot) -> None:
+        week = grid.week(overlapping, NAMES, THE_HALL)
+        everything = [
+            block.session_id for row in week.rows for c in row.cells for block in c.blocks
+        ]
+        not_covered = [
+            block.session_id
+            for row in week.rows
+            for c in row.cells
+            if not c.covered
+            for block in c.blocks
+        ]
+
+        assert everything == not_covered
 
 
 class TestAPlacementTheGridRefuses:

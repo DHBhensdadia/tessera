@@ -341,8 +341,14 @@ def _blocks(week: grid.Week) -> list[grid.Block]:
 
     Read from the rendering rather than alongside it, so this route and the console page
     cannot disagree about what is in a cell — which is the thing the agreement test asserts.
+
+    **Every block in a cell, and `covered` is not consulted.** Until 5.1 a cell held one block
+    and this read it; the page skipped covered cells and this did not, so a session starting
+    inside another's span went over the wire and was never drawn. The projection now truncates
+    a span at the next thing that starts, which makes a covered cell one with nothing in it —
+    so the two readings agree by construction rather than by both remembering a rule.
     """
-    return [cell.block for row in week.rows for cell in row.cells if cell.block is not None]
+    return [block for row in week.rows for cell in row.cells for block in cell.blocks]
 
 
 @router.get("/timetables/compare", response_model=ComparisonReport, responses=ERRORS)

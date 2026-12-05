@@ -53,6 +53,10 @@
     table.week td.taught { background: #eef3f7; border-left: 3px solid #6d8ea8; }
     table.week td.clash { background: #fdf3f4; border-left: 3px solid var(--bad); }
     .block { display: block; font-size: .82rem; line-height: 1.3; }
+    /* Two blocks in one cell is a clash. A rule between them, because without one they read
+       as a single session with twice as many lines. */
+    table.week td .block + .block { border-top: 1px solid #e2b6be; margin-top: .3rem;
+                                    padding-top: .3rem; }
     .block .what { font-weight: 600; }
     .block .where, .block .who { color: var(--muted); }
 

@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.domain.timetable import Assignment
+from tessera.domain.validation import validate
 from tessera.repository import models as m
 from tessera.repository import session_factory
 from tessera.repository import snapshot as snapshot_repo
@@ -271,3 +272,69 @@ class TestTheSizeOfThePage:
         page = solving_console.get(f"/console/timetables/{generated}?pivot=room")
 
         assert page.text.count("<option ") >= many_rooms
+
+
+class TestAClashOnThePage:
+    """The page is where somebody looks at a broken timetable, and until 5.1 it could not show
+    one: the projection kept one block per start slot, so the figure row said *two hard
+    violations* above a week with no clash in it."""
+
+    def _collided(self, project: Engine, timetable_id: int) -> tuple[int, int]:
+        """Two placements moved onto one slot in one room. Through the ORM, because dragging
+        is 5.4's and a timetable nobody has broken is one neither defect was reachable from."""
+        with session_factory(project)() as db:
+            placed = sorted(
+                timetables_repo.assignments_of(db, timetable_id),
+                key=lambda one: int(one.session_id),
+            )
+            first, second = placed[0], placed[1]
+            row = db.get(m.Assignment, int(second.id or 0))
+            assert row is not None
+            row.start_slot = int(first.start_slot)
+            row.room_id = int(first.room_id)
+            db.commit()
+            return int(first.session_id), int(second.session_id)
+
+    def test_the_cell_holds_both(
+        self, solving_console: TestClient, generated: int, project: Engine
+    ) -> None:
+        self._collided(project, generated)
+
+        page = solving_console.get(f"/console/timetables/{generated}?pivot=room")
+
+        assert page.status_code == 200
+        # Two blocks inside one cell. The rule between them is the CSS sibling selector in
+        # `base.html`; what this asserts is that there are two of them to separate.
+        assert page.text.count('<td class="clash"') == 1
+        clash_cell = page.text.split('<td class="clash"', 1)[1].split("</td>", 1)[0]
+        assert clash_cell.count('class="block"') == 2
+
+    def test_both_blocks_say_what_they_break(
+        self, solving_console: TestClient, generated: int, project: Engine
+    ) -> None:
+        """What was wrong before was not the count in the figure row — it was that the count
+        had no counterpart in the grid beneath it. Both sides now name their rules."""
+        self._collided(project, generated)
+
+        page = solving_console.get(f"/console/timetables/{generated}?pivot=room").text
+        clash_cell = page.split('<td class="clash"', 1)[1].split("</td>", 1)[0]
+
+        assert clash_cell.count('class="danger"') == 2
+        assert "room not double booked" in clash_cell.replace("_", " ")
+
+    def test_the_figure_row_still_counts_the_validators_violations(
+        self, solving_console: TestClient, generated: int, project: Engine, solvable: Term
+    ) -> None:
+        """Read from the validator rather than written here: moving one session onto another
+        breaks the room rule *and* whichever group and instructor rules they share, so the
+        number is a property of the fixture and asserting a literal would pin the fixture."""
+        self._collided(project, generated)
+
+        page = solving_console.get(f"/console/timetables/{generated}?pivot=room").text
+        with session_factory(project)() as db:
+            loaded = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=generated)
+        expected = len(validate(loaded).hard)
+
+        assert expected > 0
+        figure = page.split('<span class="caption">hard violations', 1)[0]
+        assert f'class="value danger">{expected}<' in figure

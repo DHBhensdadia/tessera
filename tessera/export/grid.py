@@ -19,11 +19,21 @@ to build since 4.7, and the names, which the caller resolves.
 Systems"* needs four tables. `api/targets.py` already resolves exactly these four in one query
 set per request (#168), and a second resolver here would be the fifth instance of the drift
 that decision was written about.
+
+**A cell holds every block that starts in it, not one.** Until 5.1 it held one, keyed by start
+slot, so the second of two placements at one time silently replaced the first — a group with
+two lectures at 09:00 drew one block while the validator reported two violations, in the view
+whose stated reason for existing is that *"a grid that could not show a clash would be the
+wrong tool for looking at one"*. `span` and `covered` are now table geometry rather than the
+truth about the timetable: a block spans only rows that nothing else starts in, because a table
+cell cannot be both spanned through and started in, and showing both blocks at nominal height
+beats showing one of them at the right height. Every block carries its own `duration_slots`, so
+a renderer that positions rather than spans — the native grid does — can draw the overlap.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -31,7 +41,7 @@ from tessera.domain.ids import SessionId
 from tessera.domain.validation import Placement, Snapshot, validate
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 __all__ = [
     "DAY_NAMES",
@@ -120,16 +130,27 @@ class Block:
 class Cell:
     """One position in the rendered week.
 
-    `span` and `covered` are the two halves of drawing a two-hour lab as one block: the cell
-    it starts in spans two rows, and the slot beneath it is not drawn at all. A renderer that
-    ignored either would draw the lab twice.
+    `blocks` is every placement that *starts* in this slot. More than one is a clash, and
+    drawing it is the point: the validator can report two sessions in one place and this is
+    where somebody sees them.
+
+    `span` and `covered` are the two halves of drawing a two-hour lab as one block: the cell it
+    starts in spans two rows, and the slot beneath it is not drawn at all. They are **table
+    geometry**, not facts about the timetable — a block spans only rows nothing else starts in,
+    so a covered cell is never one with blocks in it, and a renderer that positions blocks
+    instead of spanning rows should read `Block.duration_slots` and ignore both.
     """
 
     slot: int
     is_break: bool
-    block: Block | None = None
+    blocks: tuple[Block, ...] = ()
     span: int = 1
     covered: bool = False
+
+    @property
+    def is_clash(self) -> bool:
+        """Two things starting in one slot of one subject's week."""
+        return len(self.blocks) > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +170,9 @@ class Week:
     days: tuple[str, ...]
     rows: tuple[Row, ...]
     blocks: int
+    clashes: int = field(default=0)
+    """Slots holding more than one block. A count rather than a flag because a header says
+    *"two clashes"* and a flag would make somebody hunt for them."""
 
     @property
     def is_empty(self) -> bool:
@@ -182,7 +206,10 @@ def subjects(snapshot: Snapshot, labels: Labels, by: Pivot) -> tuple[Subject, ..
 
 
 def week(
-    snapshot: Snapshot, labels: Labels, subject: Subject, broken: Broken | None = None
+    snapshot: Snapshot,
+    labels: Labels,
+    subject: Subject,
+    broken: Broken | None = None,
 ) -> Week:
     """One subject's week.
 
@@ -192,30 +219,11 @@ def week(
     institutions, which is the failure ADR-0012 exists to refuse. One at a time is also what
     P7 Act 7 draws.
     """
-    grid = snapshot.grid
-    starts: dict[int, Block] = {}
-    covered: set[int] = set()
-
-    for placement in snapshot.placements.values():
-        if not _belongs(snapshot, placement, subject):
-            continue
-        block = _block(snapshot, labels, placement, broken or {})
-        starts[int(placement.start_slot)] = block
-        covered.update(range(block.start_slot + 1, block.start_slot + block.duration_slots))
-
-    rows = [
-        Row(
-            clock=grid.clock(slot_of_day),
-            is_break=slot_of_day in grid.break_slots,
-            cells=tuple(
-                _cell(grid.slots_per_day * day + slot_of_day, snapshot, starts, covered)
-                for day in range(grid.days)
-            ),
-        )
-        for slot_of_day in range(grid.slots_per_day)
-    ]
-
-    return Week(subject=subject, days=DAY_NAMES[: grid.days], rows=tuple(rows), blocks=len(starts))
+    held = sorted(
+        (one for one in snapshot.placements.values() if _belongs(snapshot, one, subject)),
+        key=lambda one: int(one.session_id),
+    )
+    return _drawn(snapshot, labels, subject, held, broken)
 
 
 def weeks(
@@ -267,15 +275,78 @@ def broken_by_session(snapshot: Snapshot) -> dict[SessionId, tuple[str, ...]]:
     return found
 
 
-def _cell(slot: int, snapshot: Snapshot, starts: dict[int, Block], covered: set[int]) -> Cell:
-    block = starts.get(slot)
-    return Cell(
-        slot=slot,
-        is_break=snapshot.grid.is_break(slot),
-        block=block,
-        span=block.duration_slots if block else 1,
-        covered=slot in covered,
+def _drawn(
+    snapshot: Snapshot,
+    labels: Labels,
+    subject: Subject,
+    held: Sequence[Placement],
+    broken: Broken | None,
+) -> Week:
+    """One subject's week, from the placements already known to be on it."""
+    grid = snapshot.grid
+    starts: dict[int, tuple[Block, ...]] = {}
+    for placement in held:
+        block = _block(snapshot, labels, placement, broken or {})
+        starts[block.start_slot] = (*starts.get(block.start_slot, ()), block)
+
+    spans, covered = _geometry(grid.slots_per_day, starts)
+
+    rows = [
+        Row(
+            clock=grid.clock(slot_of_day),
+            is_break=slot_of_day in grid.break_slots,
+            cells=tuple(
+                Cell(
+                    slot=(slot := grid.slots_per_day * day + slot_of_day),
+                    is_break=grid.is_break(slot),
+                    blocks=starts.get(slot, ()),
+                    span=spans.get(slot, 1),
+                    covered=slot in covered,
+                )
+                for day in range(grid.days)
+            ),
+        )
+        for slot_of_day in range(grid.slots_per_day)
+    ]
+
+    return Week(
+        subject=subject,
+        days=DAY_NAMES[: grid.days],
+        rows=tuple(rows),
+        blocks=len(held),
+        clashes=sum(1 for here in starts.values() if len(here) > 1),
     )
+
+
+def _geometry(
+    slots_per_day: int, starts: Mapping[int, tuple[Block, ...]]
+) -> tuple[dict[int, int], set[int]]:
+    """How many rows each occupied cell may take, and which cells those rows swallow.
+
+    A block spans only rows that nothing else starts in. Two placements at one slot take one
+    row between them: a table cell cannot be both spanned through and started in, so the
+    choice is between drawing both blocks at nominal height and drawing one of them at the
+    right height, and a clash is something somebody is looking at in order to fix it.
+    """
+    spans: dict[int, int] = {}
+    covered: set[int] = set()
+
+    by_day: dict[int, list[int]] = {}
+    for slot in starts:
+        by_day.setdefault(slot // slots_per_day, []).append(slot)
+
+    for day_slots in by_day.values():
+        day_slots.sort()
+        for index, slot in enumerate(day_slots):
+            here = starts[slot]
+            room_left = slots_per_day - slot % slots_per_day
+            if index + 1 < len(day_slots):
+                room_left = min(room_left, day_slots[index + 1] - slot)
+            span = min(here[0].duration_slots, room_left) if len(here) == 1 else 1
+            spans[slot] = max(1, span)
+            covered.update(range(slot + 1, slot + spans[slot]))
+
+    return spans, covered
 
 
 def _belongs(snapshot: Snapshot, placement: Placement, subject: Subject) -> bool:
@@ -292,7 +363,12 @@ def _belongs(snapshot: Snapshot, placement: Placement, subject: Subject) -> bool
     return subject.id in {int(leaf) for leaf in snapshot.leaves(session)}
 
 
-def _block(snapshot: Snapshot, labels: Labels, placement: Placement, broken: Broken) -> Block:
+def _block(
+    snapshot: Snapshot,
+    labels: Labels,
+    placement: Placement,
+    broken: Broken,
+) -> Block:
     session = snapshot.sessions[placement.session_id]
     course_id = snapshot.course_of.get(placement.session_id)
     start = int(placement.start_slot)

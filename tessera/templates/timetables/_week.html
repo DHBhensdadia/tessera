@@ -5,7 +5,13 @@
    `Week` and nothing else, so it renders identically wherever the projection came from.
 
    `covered` is the second half of drawing a two-hour lab: the cell it starts in spans two
-   rows and the slot beneath it is skipped. Omitting the skip draws the lab twice. #}
+   rows and the slot beneath it is skipped. Omitting the skip draws the lab twice.
+
+   A cell holds a *list*. Two placements at one time is a clash, and until 5.1 the projection
+   kept the second and dropped the first, so this grid could not show one — in the view whose
+   whole reason for existing is that somebody has to be able to look at it. Both are drawn, one
+   under the other, separated by a rule. The projection truncates a block's span at the next
+   thing that starts, so a covered cell never has blocks in it and the table geometry holds. #}
 {% macro week(subject_week) %}
 <table class="week">
   <tr>
@@ -17,17 +23,19 @@
     <td class="clock">{{ row.clock }}</td>
     {% for cell in row.cells %}
       {% if not cell.covered %}
-        {% if cell.block %}
-    <td class="{{ 'clash' if cell.block.is_broken else 'taught' }}"
+        {% if cell.blocks %}
+    <td class="{{ 'clash' if cell.blocks | selectattr('is_broken') | first is defined else 'taught' }}"
         rowspan="{{ cell.span }}">
+          {% for block in cell.blocks %}
       <span class="block">
-        <span class="what">{{ cell.block.course }}</span>
-        <span class="where">{{ cell.block.room }}{% if cell.block.is_pinned %} · pinned{% endif %}</span>
-        <span class="who">{{ cell.block.instructors | join(', ') }}</span>
-        {% if cell.block.is_broken %}
-        <span class="danger">{{ cell.block.broken_rules | join(', ') | replace('_', ' ') }}</span>
+        <span class="what">{{ block.course }}</span>
+        <span class="where">{{ block.room }}{% if block.is_pinned %} · pinned{% endif %}</span>
+        <span class="who">{{ block.instructors | join(', ') }}</span>
+        {% if block.is_broken %}
+        <span class="danger">{{ block.broken_rules | join(', ') | replace('_', ' ') }}</span>
         {% endif %}
       </span>
+          {% endfor %}
     </td>
         {% elif cell.is_break %}
     <td class="rest"></td>

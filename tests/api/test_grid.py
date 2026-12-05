@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
 from tessera.api import targets
 from tessera.domain.timetable import Assignment
 from tessera.export import grid
+from tessera.repository import models as m
 from tessera.repository import session_factory
 from tessera.repository import snapshot as snapshot_repo
 from tessera.repository import timetables as timetables_repo
@@ -108,14 +109,47 @@ class TestTheyAgree:
             term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
             labels = targets.labels(db, term_id=solvable.term_id)
             in_the_projection = {
-                (week.subject.id, cell.block.session_id, cell.block.start_slot)
+                (week.subject.id, block.session_id, block.start_slot)
                 for week in grid.weeks(term, labels, grid.Pivot.ROOM)
                 for row in week.rows
                 for cell in row.cells
-                if cell.block is not None
+                for block in cell.blocks
             }
 
         assert over_the_wire == in_the_projection
+
+    def test_the_route_sends_what_the_page_draws(
+        self, solving_client: TestClient, solved: int, solvable: Term, project: Engine
+    ) -> None:
+        """The half the agreement test did not cover, and the half that was wrong.
+
+        The test above compares the route with the projection, which until 5.1 put both on the
+        same side of the disagreement: the console macro skips a cell whose `covered` is set,
+        and the route read blocks out of cells without asking — so a session starting inside
+        another's span went over the wire and was never drawn. Comparing the route with *what a
+        page renderer would draw* is the comparison that can fail.
+        """
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+        over_the_wire = sorted(
+            (column["subject"]["id"], cell["session_id"])
+            for column in view["columns"]
+            for cell in column["cells"]
+        )
+
+        with session_factory(project)() as db:
+            term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
+            labels = targets.labels(db, term_id=solvable.term_id)
+            on_the_page = sorted(
+                (week.subject.id, block.session_id)
+                for week in grid.weeks(term, labels, grid.Pivot.ROOM)
+                for row in week.rows
+                for cell in row.cells
+                # What `_week.html` does, in the one line that matters.
+                if not cell.covered
+                for block in cell.blocks
+            )
+
+        assert over_the_wire == on_the_page
 
 
 class TestTheViolations:
@@ -194,3 +228,70 @@ class TestTheViolations:
 
     def test_an_unknown_timetable_is_404(self, solving_client: TestClient) -> None:
         assert solving_client.get("/api/v1/timetables/9999/violations").status_code == 404
+
+
+def _collide(project: Engine, timetable_id: int) -> tuple[int, int]:
+    """Move one placement on top of another, and say which two sessions now clash.
+
+    Through the ORM rather than through a route, because `PATCH /assignments/{id}` is 5.4's and
+    the thing being tested is what the grid does with a timetable that is already broken. A
+    person gets here by dragging; a test has to get here somehow, and the alternative is a
+    suite that only ever sees timetables a solver produced — which is exactly why both of the
+    defects 5.1 fixed survived four phases.
+    """
+    with session_factory(project)() as db:
+        placed = list(
+            db.scalars(
+                select(m.Assignment)
+                .where(m.Assignment.timetable_id == timetable_id)
+                .order_by(m.Assignment.session_id)
+            )
+        )
+        first, second = placed[0], placed[1]
+        second.start_slot = first.start_slot
+        second.room_id = first.room_id
+        db.commit()
+        return int(first.session_id), int(second.session_id)
+
+
+class TestATimetableWithAClashInIt:
+    """A solved timetable has no clash in it, which is why neither 5.1 defect was reachable
+    from this suite for four phases. These start from one that does."""
+
+    def test_both_sides_reach_the_wire(
+        self, solving_client: TestClient, solved: int, project: Engine
+    ) -> None:
+        one, other = _collide(project, solved)
+
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+        placed = [cell["session_id"] for column in view["columns"] for cell in column["cells"]]
+
+        assert one in placed
+        assert other in placed
+
+    def test_the_route_still_sends_what_the_page_draws(
+        self, solving_client: TestClient, solved: int, solvable: Term, project: Engine
+    ) -> None:
+        """The agreement, on the timetable where it can actually fail."""
+        _collide(project, solved)
+
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+        over_the_wire = sorted(
+            (column["subject"]["id"], cell["session_id"])
+            for column in view["columns"]
+            for cell in column["cells"]
+        )
+
+        with session_factory(project)() as db:
+            term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
+            labels = targets.labels(db, term_id=solvable.term_id)
+            on_the_page = sorted(
+                (week.subject.id, block.session_id)
+                for week in grid.weeks(term, labels, grid.Pivot.ROOM)
+                for row in week.rows
+                for cell in row.cells
+                if not cell.covered
+                for block in cell.blocks
+            )
+
+        assert over_the_wire == on_the_page
