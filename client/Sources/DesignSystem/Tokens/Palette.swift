@@ -120,4 +120,49 @@ enum Palette {
     // focused. Keeping the accent neutral is what leaves that signal legible.
     static let lightFocus = Colour(hex: 0x2F6BD8)
     static let darkFocus = Colour(hex: 0x7EA6FF)
+
+    // -- course tints -----------------------------------------------------------
+    //
+    // Eight, because the engine colours a term's courses into eight slots (`TINT_SLOTS`).
+    // Each slot is one hue family in both schemes — rose, amber, olive, green, teal, blue,
+    // violet, purple — so a course is the same colour in light and dark, and the families
+    // sit at least 32° apart in OKLCH hue.
+    //
+    // **Searched for, not picked.** Every value below came out of a search over OKLCH that
+    // kept only colours meeting every check `CourseTintTests` makes, and then maximised the
+    // worst of them. The checks, in both schemes:
+    //
+    // - primary, secondary and critical text on every fill ≥ 4.5:1;
+    // - every edge ≥ 3:1 against its own fill, and against the window;
+    // - every edge ≥ 15 ΔE from the critical red, so no course looks like a fault;
+    // - **every pair** of edges ≥ 8 ΔE under simulated deuteranopia and protanopia, and
+    //   ≥ 15 for typical vision.
+    //
+    // That last check is over all twenty-eight pairs rather than neighbouring slots, because
+    // any two courses can share a week. It is what makes the edges vary in lightness as well
+    // as hue: red–green colour blindness collapses hue onto one axis, and eight colours only
+    // stay apart on two axes. The worst pair clears 8 by half a unit: the best of six
+    // annealing runs under exactly these checks, not a proven optimum. Runs that dropped
+    // the window contrast and let a course sit nearer the red reached 9.5, which is roughly
+    // what those two checks cost. A hue nudged by eye is likely to fail one.
+    //
+    // Fills are the same hue at OKLCH L 0.945, C 0.028 in light and L 0.31, C 0.035 in dark:
+    // enough colour to tell one block from the next, little enough that text and the
+    // violation red stay the loudest things on them.
+    static let lightCourseFills: [Colour] = [
+        Colour(hex: 0xFEE6EA), Colour(hex: 0xFBE9DA), Colour(hex: 0xF2EDD8), Colour(hex: 0xE1F2E3),
+        Colour(hex: 0xD8F3F5), Colour(hex: 0xDDF0FE), Colour(hex: 0xEDEAFF), Colour(hex: 0xF7E7F8),
+    ]
+    static let lightCourseEdges: [Colour] = [
+        Colour(hex: 0xD94C7A), Colour(hex: 0x5F3809), Colour(hex: 0x967F0E), Colour(hex: 0x206F33),
+        Colour(hex: 0x0E919C), Colour(hex: 0x0D4768), Colour(hex: 0x8C67F2), Colour(hex: 0x9628A1),
+    ]
+    static let darkCourseFills: [Colour] = [
+        Colour(hex: 0x40292E), Colour(hex: 0x3D2D1D), Colour(hex: 0x35301B), Colour(hex: 0x243526),
+        Colour(hex: 0x193638), Colour(hex: 0x1F3340), Colour(hex: 0x302D41), Colour(hex: 0x392A3A),
+    ]
+    static let darkCourseEdges: [Colour] = [
+        Colour(hex: 0xD94C7A), Colour(hex: 0xBF7101), Colour(hex: 0xCEB756), Colour(hex: 0x79F791),
+        Colour(hex: 0x0E919C), Colour(hex: 0x94CCF3), Colour(hex: 0x8C67F2), Colour(hex: 0xE678F1),
+    ]
 }

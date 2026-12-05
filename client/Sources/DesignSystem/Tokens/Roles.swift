@@ -76,3 +76,45 @@ public enum LineRole: String, CaseIterable, Sendable {
         }
     }
 }
+
+/// Which of eight colours a course wears in a timetable.
+///
+/// The one place this design system spends colour on *identity* rather than on state, and
+/// the reason it is allowed to is that course identity **is** meaning — the second thing a
+/// person reads in a block, after when it is. What it may not do is take the register the
+/// violation red uses, or make the text in a block harder to read. So each tint is two
+/// colours with two different jobs:
+///
+/// - a **fill**, low in chroma, that every promised text role stays legible on;
+/// - an **edge**, saturated, that carries the hue at full strength in a bar down the
+///   block's leading side.
+///
+/// The slot comes from the engine, which colours courses so that two sharing a week never
+/// share a slot while eight colours allow it (`tessera/export/grid.py`, `TINT_SLOTS`). Out of
+/// range wraps rather than traps: a newer engine with more slots should draw repeated colours
+/// in an older client, not crash it. A test reads `TINT_SLOTS` from the engine's source and
+/// fails if the two counts part.
+///
+/// **Nothing depends on telling two tints apart.** A block always carries its course code
+/// in text, so a repeated colour — which a week of thirteen courses must have — costs a
+/// glance and loses nothing (WCAG 1.4.1).
+public struct CourseTint: Hashable, Sendable {
+    public static let count = 8
+
+    public let slot: Int
+
+    public init(slot: Int) {
+        self.slot = ((slot % Self.count) + Self.count) % Self.count
+    }
+
+    public static var all: [CourseTint] { (0..<count).map(CourseTint.init(slot:)) }
+
+    /// The text a block draws on its fill: the course code, the details beneath it, and
+    /// the names of the rules it breaks. Each is promised at `TextRole.minimumContrast`.
+    public static let promisedText: [TextRole] = [.primary, .secondary, .critical]
+
+    /// The edge against the fill it sits on. WCAG's 3:1 for a graphical object, though the
+    /// edge is never the only signal — it is held to it so the bar reads as a colour and
+    /// not as a smudge.
+    public static let edgeContrast = 3.0
+}

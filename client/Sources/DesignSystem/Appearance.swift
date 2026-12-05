@@ -151,9 +151,21 @@ extension Appearance {
         }
     }
 
+    /// A course's fill: the quiet half of its tint, behind the block's text.
+    public func fill(_ tint: CourseTint) -> Colour {
+        (scheme == .light ? Palette.lightCourseFills : Palette.darkCourseFills)[tint.slot]
+    }
+
+    /// A course's edge: the saturated half, carrying the identity.
+    public func edge(_ tint: CourseTint) -> Colour {
+        (scheme == .light ? Palette.lightCourseEdges : Palette.darkCourseEdges)[tint.slot]
+    }
+
     public func swiftUI(_ role: TextRole) -> Color { colour(role).swiftUI }
     public func swiftUI(_ role: SurfaceRole) -> Color { colour(role).swiftUI }
     public func swiftUI(_ role: LineRole) -> Color { colour(role).swiftUI }
+    public func swiftUIFill(_ tint: CourseTint) -> Color { fill(tint).swiftUI }
+    public func swiftUIEdge(_ tint: CourseTint) -> Color { edge(tint).swiftUI }
 }
 
 /// A pairing the design system **promises** is legible.
