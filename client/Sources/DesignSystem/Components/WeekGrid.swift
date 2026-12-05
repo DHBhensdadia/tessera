@@ -100,6 +100,33 @@ public struct WeekGrid: View {
 
     static let clockWidth: CGFloat = 52
     static let headerHeight: CGFloat = 28
+    static let contentID = "week-content"
+    nonisolated static let scrollSpace = "week-scroll"
+
+    /// Where the week is scrolled to and where a pinch began — what a zoom needs to keep its
+    /// anchor still. A reference held in state, not observed state: it is written on every
+    /// frame of a scroll and read only when the zoom changes, and an observed value would
+    /// re-evaluate this whole view for every one of those frames.
+    @State private var tracker = ScrollTracker()
+
+    /// Scroll so that the zoom's anchor is where it was before the rows changed height.
+    ///
+    /// Keyboard and toolbar zooms leave nothing in `tracker.pointer`, and anchor to the top of
+    /// what is visible; a pinch records where it started, and anchors there.
+    private func anchor(zoomingFrom old: Zoom, to new: Zoom, with scroller: ScrollViewProxy) {
+        let scrolled = Self.headerHeight - tracker.contentTop
+        let anchor = tracker.pointer.map {
+            ZoomAnchor.pointer(at: $0, scrolled: scrolled, rowHeight: old.rowHeight)
+        } ?? .top(scrolled: scrolled, rowHeight: old.rowHeight)
+        tracker.pointer = nil
+        guard let unit = anchor.unitPoint(
+            rowHeight: new.rowHeight,
+            contentHeight: CGFloat(week.slotsPerDay) * new.rowHeight,
+            viewport: tracker.viewport,
+            header: Self.headerHeight
+        ) else { return }
+        scroller.scrollTo(Self.contentID, anchor: UnitPoint(x: 0, y: unit))
+    }
 
     private var week: Week { layout.week }
 
@@ -112,16 +139,28 @@ public struct WeekGrid: View {
                         LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                             SwiftUI.Section {
                                 content
+                                    .id(Self.contentID)
+                                    // Written into a plain reference rather than state: it
+                                    // changes on every frame of a scroll, and only a zoom
+                                    // ever reads it.
+                                    .onGeometryChange(for: CGFloat.self) { proxy in
+                                        proxy.frame(in: .named(Self.scrollSpace)).minY
+                                    } action: { tracker.contentTop = $0 }
                             } header: {
                                 header
                             }
                         }
                     }
+                    .coordinateSpace(.named(Self.scrollSpace))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tracker.viewport = $0 }
                     // Keyboard selection can move to a block below the fold; following it
                     // is the difference between navigating and selecting blind.
                     .onChange(of: selection) { _, id in
                         guard let id else { return }
                         withAnimation(Motion.panel.animation(appearance)) { scroller.scrollTo(id) }
+                    }
+                    .onChange(of: zoom) { old, new in
+                        anchor(zoomingFrom: old, to: new, with: scroller)
                     }
                 }
             case .whole:
@@ -193,6 +232,8 @@ public struct WeekGrid: View {
                         selection: $selection,
                         zoom: $zoom,
                         pinnedHover: pinnedHover,
+                        dimmed: dimmed,
+                        tracker: tracker,
                         appearance: appearance
                     )
                 }
@@ -338,6 +379,17 @@ private struct BlockView: View {
         return Array(lines.prefix(capacity - 1))
     }
 
+    /// The title, and — when it is the only line that fits — the first detail after it.
+    ///
+    /// Decided looking at a department-sized term, as 5.1 part 2 asked: a one-hour block on an
+    /// hourly grid at the standard zoom has one line, and `CS101` alone answers *what* and not
+    /// *where*. `CS101 · LH-101` answers both, and the code stays first, so a narrow column
+    /// truncates the room before it touches the course.
+    private var title: String {
+        guard capacity == 1, let first = block.details.first else { return block.title }
+        return "\(block.title) · \(first)"
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.control.points, style: .continuous)
         HStack(spacing: 0) {
@@ -346,7 +398,7 @@ private struct BlockView: View {
                 .frame(width: Self.edgeWidth)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Spacing.tight.points) {
-                    SwiftUI.Text(block.title)
+                    SwiftUI.Text(title)
                         .font(Typography.caption.font.weight(.semibold))
                         .foregroundStyle(appearance.swiftUI(isDimmed ? TextRole.tertiary : TextRole.primary))
                         .lineLimit(1)
@@ -397,6 +449,10 @@ private struct Surface: View {
     @Binding var selection: WeekBlock.ID?
     @Binding var zoom: WeekGrid.Zoom
     let pinnedHover: WeekBlock.ID?
+    /// Said aloud, because it is shown: a dimmed block is one the filter does not match, and
+    /// a person who cannot see the dimming would otherwise hear every block as a match.
+    let dimmed: Set<WeekBlock.ID>
+    let tracker: ScrollTracker
     let appearance: Appearance
 
     @State private var hovered: WeekBlock.ID?
@@ -426,7 +482,10 @@ private struct Surface: View {
                     .offset(x: frame.minX, y: frame.minY)
                     .allowsHitTesting(false)
                     .accessibilityElement()
-                    .accessibilityLabel(layout.spokenDescription(of: placement))
+                    .accessibilityLabel(
+                        layout.spokenDescription(of: placement)
+                            + (dimmed.contains(id) ? ", does not match the filter" : "")
+                    )
                     .accessibilityAddTraits(selection == id ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { selection = id }
                     .id(id)
@@ -448,9 +507,11 @@ private struct Surface: View {
                     let step: CGFloat = 1.25
                     let ratio = value.magnification / pinch
                     if ratio >= step, zoom.canZoomIn {
+                        tracker.pointer = value.startLocation.y
                         zoom = zoom.zoomedIn
                         pinch = value.magnification
                     } else if ratio <= 1 / step, zoom.canZoomOut {
+                        tracker.pointer = value.startLocation.y
                         zoom = zoom.zoomedOut
                         pinch = value.magnification
                     }
@@ -467,6 +528,19 @@ private struct Surface: View {
             .offset(x: frame.minX, y: frame.minY)
             .allowsHitTesting(false)
     }
+}
+
+/// What a zoom needs to know about the scroll view, kept out of observed state.
+@MainActor
+final class ScrollTracker {
+    /// Where the week's first row is, in the scroll view's own coordinates. `headerHeight`
+    /// at rest; smaller as the week scrolls up under the pinned header.
+    var contentTop: CGFloat = WeekGrid.headerHeight
+    var viewport: CGFloat = 0
+    /// Where the pinch that is changing the zoom began, in the week's coordinates. Set just
+    /// before the zoom changes and spent by it; nil means the zoom came from somewhere with
+    /// no location.
+    var pointer: CGFloat?
 }
 
 /// How many times each layer's body has run — the instrument behind the guard that
