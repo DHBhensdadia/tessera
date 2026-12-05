@@ -116,6 +116,19 @@ struct RetryPolicyTests {
         #expect(EngineFailure.unreachable(underlying: "connection refused").isTransient)
         #expect(EngineFailure.refused(.init(status: 503, title: "Unavailable", detail: "", fields: [])).isTransient)
     }
+
+    /// An answer that cannot be decoded is not an outage. Reported as one, it sends whoever
+    /// reads it looking for a crash — which is what happened in 5.1.
+    @Test func anUnreadableAnswerIsNotAnOutage() {
+        let undecodable = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "no offset"))
+        let failure = EngineFailure.unwrap(undecodable)
+        guard case .unreadable = failure else {
+            Issue.record("a decoding error became \(failure)")
+            return
+        }
+        #expect(!failure.isTransient)
+        #expect(failure.message != EngineFailure.unreachable(underlying: "").message)
+    }
 }
 
 /// That a field complaint survives the trip to a form.

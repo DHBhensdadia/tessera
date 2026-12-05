@@ -18,6 +18,11 @@ public enum EngineFailure: Error, Sendable {
     case refused(Problem)
     /// The engine is not answering — it died, or never came up.
     case unreachable(underlying: String)
+    /// The engine answered and the answer could not be read: the two sides disagree about the
+    /// contract. Its own case because the first such disagreement — timestamps without an
+    /// offset, found in 5.1 — was reported as *the engine stopped responding*, which sent the
+    /// diagnosis looking for a crash that had not happened.
+    case unreadable(underlying: String)
 
     /// One RFC 9457 document.
     public struct Problem: Sendable, Hashable {
@@ -85,6 +90,8 @@ public enum EngineFailure: Error, Sendable {
             problem.detail.isEmpty ? problem.title : problem.detail
         case .unreachable:
             "The engine stopped responding."
+        case .unreadable:
+            "The engine's answer could not be read. This is a fault in Tessera, not in your project."
         }
     }
 
@@ -93,6 +100,8 @@ public enum EngineFailure: Error, Sendable {
     public var isTransient: Bool {
         switch self {
         case .unreachable: true
+        // The same bytes, read the same way, fail the same way.
+        case .unreadable: false
         case .refused(let problem): problem.status >= 500
         }
     }
@@ -114,6 +123,9 @@ extension EngineFailure {
         if let failure = error as? EngineFailure { return failure }
         if let client = error as? ClientError {
             return unwrap(client.underlyingError)
+        }
+        if error is DecodingError {
+            return .unreadable(underlying: String(describing: error))
         }
         return .unreachable(underlying: error.localizedDescription)
     }
