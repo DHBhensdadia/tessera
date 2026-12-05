@@ -59,7 +59,7 @@ final class GridStore {
     struct Grid: Identifiable, Sendable, Hashable {
         let id: Int
         let name: String
-        let week: AvailabilityGrid.Week
+        let week: Week
         /// What can actually be taught in: the whole week, less the breaks. The number P7
         /// insists on stating out loud, because it is the one somebody is really choosing.
         var usableSlots: Int {

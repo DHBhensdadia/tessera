@@ -7,47 +7,9 @@ import SwiftUI
 /// twice."* So it lives in the design system and knows nothing about rooms, instructors or
 /// the engine: it is given a week, a set of blocked slots, and two closures.
 ///
-/// **Slots are week-absolute integers** (#6), which is what the engine stores and what the
-/// solver reads: `day × slotsPerDay + slotOfDay`. Breaks are the exception and are
-/// *slot-of-day* indices, because a lunch break recurs at the same time every day — storing
-/// the week-absolute form would make "move lunch by half an hour" a rewrite of every day.
-/// The two coordinate systems meet here and nowhere else.
+/// Slots are week-absolute and breaks are slot-of-day; `Week` is where the two meet, and
+/// this grid only draws what it is told.
 public struct AvailabilityGrid: View {
-    /// The shape of the week. Everything needed to draw it, and nothing about who owns it.
-    public struct Week: Hashable, Sendable {
-        public let days: Int
-        public let slotsPerDay: Int
-        public let slotMinutes: Int
-        public let dayStartMinute: Int
-        /// Slot-of-day indices, per the note above.
-        public let breakSlots: Set<Int>
-
-        public init(
-            days: Int,
-            slotsPerDay: Int,
-            slotMinutes: Int,
-            dayStartMinute: Int,
-            breakSlots: Set<Int> = []
-        ) {
-            self.days = max(1, days)
-            self.slotsPerDay = max(1, slotsPerDay)
-            self.slotMinutes = max(1, slotMinutes)
-            self.dayStartMinute = dayStartMinute
-            self.breakSlots = breakSlots
-        }
-
-        public func slot(day: Int, of slotOfDay: Int) -> Int { day * slotsPerDay + slotOfDay }
-        public func day(of slot: Int) -> Int { slot / slotsPerDay }
-        public func slotOfDay(_ slot: Int) -> Int { slot % slotsPerDay }
-        public func isBreak(_ slot: Int) -> Bool { breakSlots.contains(slotOfDay(slot)) }
-
-        /// The clock time a slot-of-day starts at, as a person reads it.
-        public func label(forSlotOfDay index: Int) -> String {
-            let minute = dayStartMinute + index * slotMinutes
-            return String(format: "%02d:%02d", (minute / 60) % 24, minute % 60)
-        }
-    }
-
     /// What a drag is doing. Decided by the cell it started on, so both directions are
     /// reachable without a mode switch somebody has to find: begin on a free slot and the
     /// gesture blocks, begin on a blocked one and it frees.
@@ -94,11 +56,6 @@ public struct AvailabilityGrid: View {
         self.free = free
     }
 
-    /// Monday first, however many days the grid has. A `TimeGrid` is a count of teaching
-    /// days rather than a set of weekdays (#126 records the divergence from P7's mock),
-    /// so five days is Monday to Friday and there is no way to express Mon/Wed/Fri.
-    private static let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
     private static let timeColumn: CGFloat = 56
     private static let headerRow: CGFloat = 24
     private static let rowHeight: CGFloat = 26
@@ -117,7 +74,7 @@ public struct AvailabilityGrid: View {
             HStack(spacing: 0) {
                 Color.clear.frame(width: Self.timeColumn, height: Self.headerRow)
                 ForEach(0..<week.days, id: \.self) { day in
-                    SwiftUI.Text(Self.dayNames[min(day, Self.dayNames.count - 1)])
+                    SwiftUI.Text(week.name(ofDay: day))
                         .font(Typography.caption.font)
                         .foregroundStyle(appearance.swiftUI(TextRole.secondary))
                         .frame(maxWidth: .infinity, alignment: .center)

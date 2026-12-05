@@ -12,7 +12,7 @@ enum TeachingWeek {
     static func load(
         _ connection: EngineConnection,
         term: Int
-    ) async throws -> AvailabilityGrid.Week {
+    ) async throws -> Week {
         let reference = try await connection.run {
             try await $0.getTerm(path: .init(term_id: term)).ok.body.json
         }.time_grid
@@ -25,7 +25,7 @@ enum TeachingWeek {
         let grid = try await connection.run {
             try await $0.getTimeGrid(path: .init(grid_id: reference.id)).ok.body.json
         }
-        return AvailabilityGrid.Week(
+        return Week(
             days: grid.days,
             slotsPerDay: grid.slots_per_day,
             slotMinutes: grid.slot_minutes,
@@ -53,7 +53,7 @@ final class AvailabilityStore {
     private let kind: Kind
     private let term: Int
 
-    private(set) var week: AvailabilityGrid.Week?
+    private(set) var week: Week?
     /// Week-absolute slots blocked for the subject currently shown.
     private(set) var blocked: Set<Int> = []
     private(set) var subject: Int?
