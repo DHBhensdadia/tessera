@@ -108,7 +108,7 @@ Set `CODESIGN_IDENTITY` to sign with a Developer ID instead of ad-hoc.
 
 **Apple Silicon only** ([ADR-0011](../adr/0011-arm64-only.md)). PyInstaller cannot
 cross-compile — it freezes against the host's installed wheels — so the runner
-architecture *is* the artefact's architecture, and CI uses a single `macos-14` runner.
+architecture *is* the artefact's architecture, and CI builds on a single arm64 `macos-26` runner.
 
 ## Releasing
 

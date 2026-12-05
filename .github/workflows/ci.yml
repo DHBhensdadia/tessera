@@ -59,9 +59,13 @@ jobs:
     strategy:
       fail-fast: false
       # The engine ships to Linux as a Docker image and to macOS inside the .app, so
-      # both are production platforms and both are tested.
+      # both are production platforms and both are tested. macOS is pinned to the oldest
+      # image GitHub still offers, because the app supports macOS 14 and the newest is
+      # already exercised by the Swift and disk-image jobs on macos-26. Pinned rather than
+      # macos-latest, which moves underneath the matrix — but a pin is retired in turn,
+      # and macos-14's retirement is what turned every push red without a code change.
       matrix:
-        os: [ubuntu-latest, macos-14]
+        os: [ubuntu-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
 

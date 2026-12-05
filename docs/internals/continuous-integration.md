@@ -8,11 +8,18 @@ seconds end to end.
 | Job | Platform | Checks |
 |---|---|---|
 | **lint, types, boundaries** | ubuntu-latest | `ruff check` · `ruff format --check` · `mypy --strict` · `lint-imports` |
-| **tests** | ubuntu-latest **and** macos-14 | `pytest` with branch coverage, gated at 85 % |
+| **tests** | ubuntu-latest **and** macos-15 | `pytest` with branch coverage, gated at 85 % |
 
 Tests run on both platforms because **both are production targets**: the engine ships
 to Linux as a Docker image and to macOS inside the `.app` bundle. A failure on one and
 not the other is a real signal, not noise.
+
+**macOS is pinned to the oldest image GitHub still offers**, not to `macos-latest`. The app
+supports macOS 14, and the newest macOS is already exercised by the Swift and disk-image jobs
+on `macos-26`. A pin is retired in turn: `macos-14` went in December 2026 and GitHub then
+refused the job before it ran a step, which would have turned every push red with no code
+change. The matrix entry and the required check in the `main` ruleset carry the runner's name,
+so moving the pin is two changes, not one.
 
 ## When it runs
 
