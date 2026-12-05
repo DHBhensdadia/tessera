@@ -9,11 +9,9 @@ production.
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from pydantic import Field
 
-from tessera.api.schemas.common import Reference, Wire
+from tessera.api.schemas.common import Reference, Timestamp, Wire
 from tessera.domain.timetable import CommandKind, TimetableStatus
 
 
@@ -35,8 +33,8 @@ class TimetableRead(Wire):
     parent_id: int | None
     penalty: int | None
     penalty_breakdown: dict[str, int] = Field(default_factory=dict)
-    created_at: datetime | None
-    published_at: datetime | None
+    created_at: Timestamp | None
+    published_at: Timestamp | None
     is_editable: bool = Field(
         default=True, description="Published and archived timetables fork on edit."
     )
@@ -162,8 +160,8 @@ class CommandRead(Wire):
     sequence: int
     kind: CommandKind
     summary: str
-    created_at: datetime | None
-    undone_at: datetime | None
+    created_at: Timestamp | None
+    undone_at: Timestamp | None
     is_undone: bool = False
 
 
