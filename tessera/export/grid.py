@@ -41,7 +41,7 @@ from tessera.domain.ids import SessionId
 from tessera.domain.validation import Placement, Snapshot, validate
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 __all__ = [
     "DAY_NAMES",
@@ -227,15 +227,30 @@ def week(
 
 
 def weeks(
-    snapshot: Snapshot, labels: Labels, by: Pivot, broken: Broken | None = None
+    snapshot: Snapshot,
+    labels: Labels,
+    by: Pivot,
+    broken: Broken | None = None,
 ) -> tuple[Week, ...]:
     """Every subject's week. What the static export writes and what the route serves.
 
-    A page never calls this — `week` says why — but an export produces one file and the
-    agreement test compares every cell, and both want the whole set.
+    **One pass over the placements, not one per subject.** `week` asks each placement whether
+    it belongs to one subject, which is right for one week and quadratic for all of them:
+    `dept(5000,500)` by group took **719 ms** that way against 145 ms by room, the difference
+    being that a lecture to a parent group lands on every leaf under it. Inverting the loop —
+    ask each placement which subjects it belongs to, once — is what makes 5.1's one request per
+    pivot affordable, and it is the same `_subject_ids` the single-subject form uses.
     """
+    held: dict[int, list[Placement]] = {}
+    for placement in snapshot.placements.values():
+        for subject_id in _subject_ids(snapshot, placement, by):
+            held.setdefault(subject_id, []).append(placement)
+    for mine in held.values():
+        mine.sort(key=lambda one: int(one.session_id))
+
     return tuple(
-        week(snapshot, labels, subject, broken) for subject in subjects(snapshot, labels, by)
+        _drawn(snapshot, labels, subject, held.get(subject.id, ()), broken)
+        for subject in subjects(snapshot, labels, by)
     )
 
 
@@ -248,14 +263,7 @@ def occupied(snapshot: Snapshot, by: Pivot) -> set[int]:
     """
     found: set[int] = set()
     for placement in snapshot.placements.values():
-        if by is Pivot.ROOM:
-            found.add(int(placement.room_id))
-            continue
-        session = snapshot.sessions[placement.session_id]
-        if by is Pivot.INSTRUCTOR:
-            found.update(int(one) for one in session.instructor_ids)
-        else:
-            found.update(int(leaf) for leaf in snapshot.leaves(session))
+        found.update(_subject_ids(snapshot, placement, by))
     return found
 
 
@@ -349,18 +357,28 @@ def _geometry(
     return spans, covered
 
 
-def _belongs(snapshot: Snapshot, placement: Placement, subject: Subject) -> bool:
-    if subject.kind is Pivot.ROOM:
-        return int(placement.room_id) == subject.id
+def _subject_ids(snapshot: Snapshot, placement: Placement, by: Pivot) -> Iterable[int]:
+    """Whose weeks this placement appears on, under one pivot.
+
+    The single reading of that question. `_belongs`, `weeks` and `occupied` all go through
+    it rather than each walking the session their own way, which is how `occupied`
+    and the drawn week came to be asserted equal by a test instead of by construction.
+    """
+    if by is Pivot.ROOM:
+        return (int(placement.room_id),)
     # Indexed rather than guarded: `Snapshot.of` drops any assignment whose session it does
     # not hold, so a placement here always has one. A `None` branch would be a line no input
     # can reach, and `_block` indexes the same dict directly.
     session = snapshot.sessions[placement.session_id]
-    if subject.kind is Pivot.INSTRUCTOR:
-        return subject.id in {int(one) for one in session.instructor_ids}
+    if by is Pivot.INSTRUCTOR:
+        return tuple(int(one) for one in session.instructor_ids)
     # `Snapshot.leaves` rather than a second walk of the tree: a lecture to an intake belongs
     # on every batch's week, and that resolution is the domain's to make once.
-    return subject.id in {int(leaf) for leaf in snapshot.leaves(session)}
+    return tuple(int(leaf) for leaf in snapshot.leaves(session))
+
+
+def _belongs(snapshot: Snapshot, placement: Placement, subject: Subject) -> bool:
+    return subject.id in set(_subject_ids(snapshot, placement, subject.kind))
 
 
 def _block(

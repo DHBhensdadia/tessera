@@ -305,9 +305,23 @@ def grid_view(
     wanted = {int(one) for one in subject_ids.split(",") if one.strip()}
 
     labels = targets.labels(db, term_id=int(timetable.term_id or 0))
+    # `weeks` for the whole pivot and `week` for a named subject, because they cost different
+    # things: one pass over the placements for all of them, against a pass per subject. Asking
+    # `weeks` for everything and filtering afterwards would do the work for a thousand
+    # instructors to answer about one.
+    drawn = (
+        grid.weeks(term, labels, by, broken)
+        if not wanted
+        else tuple(
+            grid.week(term, labels, subject, broken)
+            for subject in grid.subjects(term, labels, by)
+            if subject.id in wanted
+        )
+    )
+
     columns = [
         GridColumn(
-            subject=Reference(id=subject.id, name=subject.name),
+            subject=Reference(id=week.subject.id, name=week.subject.name),
             cells=[
                 GridCell(
                     start_slot=block.start_slot,
@@ -319,11 +333,10 @@ def grid_view(
                     is_pinned=block.is_pinned,
                     has_violation=block.is_broken,
                 )
-                for block in _blocks(grid.week(term, labels, subject, broken))
+                for block in _blocks(week)
             ],
         )
-        for subject in grid.subjects(term, labels, by)
-        if not wanted or subject.id in wanted
+        for week in drawn
     ]
 
     return GridView(

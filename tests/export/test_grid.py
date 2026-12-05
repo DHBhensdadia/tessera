@@ -338,3 +338,34 @@ class TestASessionWithNoCourse:
         )
 
         assert drawn[0].course == f"session {int(LECTURE)}"
+
+
+class TestEveryWeekAtOnceAgreesWithOneAtATime:
+    """`weeks` inverts the loop for speed and must not change the answer.
+
+    `week` asks each placement whether it belongs to one subject; `weeks` asks each placement
+    which subjects it belongs to. The second is what makes 5.1's one-request-per-pivot fetch
+    affordable — `dept(5000,500)` by group measured 719 ms the other way — and the only thing
+    that makes it safe is that both go through `_subject_ids`.
+    """
+
+    def test_cell_for_cell_in_every_pivot(self, term: Snapshot) -> None:
+        for by in grid.Pivot:
+            one_at_a_time = [
+                grid.week(term, NAMES, subject) for subject in grid.subjects(term, NAMES, by)
+            ]
+
+            assert grid.weeks(term, NAMES, by) == tuple(one_at_a_time), by.value
+
+    def test_including_a_clash(self) -> None:
+        """The case the inverted loop could most easily get wrong: one placement belonging to
+        a subject twice, or two belonging to one slot."""
+        for by in grid.Pivot:
+            one_at_a_time = tuple(
+                grid.week(CLASHING, NAMES, subject, grid.broken_by_session(CLASHING))
+                for subject in grid.subjects(CLASHING, NAMES, by)
+            )
+
+            assert (
+                grid.weeks(CLASHING, NAMES, by, grid.broken_by_session(CLASHING)) == one_at_a_time
+            )
