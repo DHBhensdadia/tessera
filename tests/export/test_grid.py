@@ -12,6 +12,8 @@ from dataclasses import replace
 
 import pytest
 
+from tessera.domain.entities import Session, SessionKind
+from tessera.domain.ids import AssignmentId, CourseId, InstructorId, SessionId
 from tessera.domain.timetable import Assignment
 from tessera.domain.validation import Snapshot
 from tessera.export import grid
@@ -20,6 +22,8 @@ from tests.domain.validation.institution import (
     BATCH_B,
     COMPUTING,
     CUPBOARD,
+    GRID,
+    GROUPS,
     HALL,
     LAB,
     LAB_A,
@@ -27,6 +31,7 @@ from tests.domain.validation.institution import (
     LECTURE,
     LUNCH,
     MATHS,
+    ROOMS,
     STUDIO,
     YEAR_1,
     Institution,
@@ -369,3 +374,166 @@ class TestEveryWeekAtOnceAgreesWithOneAtATime:
             assert (
                 grid.weeks(CLASHING, NAMES, by, grid.broken_by_session(CLASHING)) == one_at_a_time
             )
+
+
+class TestColourPerCourse:
+    def test_two_courses_in_one_week_never_share_a_colour(self, term: Snapshot) -> None:
+        """The whole point. Year 1 takes MA101 and CS201, so they must differ."""
+        palette = grid.tints(term)
+
+        assert palette.slot(int(MATHS)) != palette.slot(int(COMPUTING))
+        assert palette.reused == 0
+
+    def test_it_holds_across_all_three_pivots(self, term: Snapshot) -> None:
+        """P7's *"consistent everywhere"*. Assigning per rendered week would give one course
+        three colours, which is what makes a pattern unreadable rather than visible."""
+        palette = grid.tints(term)
+        seen: dict[str, set[int]] = {}
+        for by in grid.Pivot:
+            for week in grid.weeks(term, NAMES, by, None, palette):
+                for block in blocks(week):
+                    seen.setdefault(block.course, set()).add(block.tint_slot)
+
+        assert all(len(slots) == 1 for slots in seen.values()), seen
+
+    def test_courses_that_never_share_a_week_may_share_a_colour(self) -> None:
+        """Eight colours for a catalogue of sixty is only possible because of this.
+
+        Twelve courses taught to two groups that share nobody, six each, in separate rooms with
+        separate staff: twelve courses, and the palette only has to separate six at a time. A
+        hash of the course id would have used twelve slots' worth of luck and repeated anyway.
+        """
+        palette = grid.tints(_two_untouching_halves())
+
+        assert len(palette.of_course) == 12
+        assert len(set(palette.of_course.values())) <= 6
+        assert palette.reused == 0
+
+    def test_a_session_with_no_course_takes_the_first_colour(self, term: Snapshot) -> None:
+        """Rather than raising. `course_of` is supplied, not derived — 6.2 renders fixtures."""
+        palette = grid.tints(replace(term, course_of={}))
+
+        assert palette.of_course == {}
+        assert palette.slot(None) == 0
+
+    def test_adding_a_course_does_not_repaint_the_others(self) -> None:
+        """Greedy in ascending id, so a new course appends. A colouring that re-sorted would
+        change the colour of every block in the term the first time somebody added a course.
+        """
+        before = grid.tints(_nine_courses_for_one_group(courses=5))
+        after = grid.tints(_nine_courses_for_one_group(courses=6))
+
+        assert before.of_course.items() <= after.of_course.items()
+        assert len(after.of_course) == len(before.of_course) + 1
+
+    def test_past_the_palette_it_admits_the_reuse(self) -> None:
+        """Nine courses all taught to one group: eight colours cannot separate them, and a
+        silently repeated colour is worse than an admitted one."""
+        crowded = _nine_courses_for_one_group()
+        palette = grid.tints(crowded)
+
+        assert palette.reused == 1
+        assert len(set(palette.of_course.values())) == grid.TINT_SLOTS
+
+    def test_the_week_says_how_far_short_the_palette_fell(self) -> None:
+        """The number worth showing somebody, and the one the plan got wrong.
+
+        `Tints.reused` is a property of the term and is **not** zero at department scale — a
+        generated `dept(500,40)` puts thirteen distinct courses in one group's week, which no
+        eight-colour assignment can separate, so 82 of its 166 courses reuse. A warning built
+        on that would fire on every real term. This is per week, so it is checkable by looking.
+        """
+        crowded = _nine_courses_for_one_group()
+        palette = grid.tints(crowded)
+        batch = next(
+            subject
+            for subject in grid.subjects(crowded, NAMES, grid.Pivot.GROUP)
+            if subject.id == int(BATCH_A)
+        )
+
+        week = grid.week(crowded, NAMES, batch, None, palette)
+
+        # Nine courses over eight colours: exactly one of them doubles up.
+        assert week.tint_repeats == 1
+
+    def test_a_week_the_palette_covers_says_nothing(self, term: Snapshot) -> None:
+        palette = grid.tints(term)
+
+        assert all(
+            week.tint_repeats == 0
+            for week in grid.weeks(term, NAMES, grid.Pivot.GROUP, None, palette)
+        )
+
+
+def _nine_courses_for_one_group(courses: int = 9) -> Snapshot:
+    """One group, one course each hour, so every pair of them shares a week."""
+    sessions = tuple(
+        Session(
+            id=SessionId(100 + index),
+            kind=SessionKind.LECTURE,
+            duration_slots=1,
+            attendee_ids=frozenset({BATCH_A}),
+            instructor_ids=frozenset({InstructorId(9)}),
+        )
+        for index in range(courses)
+    )
+    assignments = tuple(
+        Assignment(
+            id=AssignmentId(100 + index),
+            session_id=SessionId(100 + index),
+            # Consecutive slots, running into the next day where a day runs out: a day here is
+            # eight slots long and this wants nine.
+            start_slot=index,
+            room_id=HALL,
+        )
+        for index in range(courses)
+    )
+    return Snapshot.of(
+        grid=GRID,
+        sessions=sessions,
+        rooms=ROOMS,
+        groups=GROUPS,
+        assignments=assignments,
+        course_of={SessionId(100 + index): CourseId(200 + index) for index in range(courses)},
+    )
+
+
+def _two_untouching_halves() -> Snapshot:
+    """Two batches with nothing in common: different courses, rooms and staff.
+
+    Six courses each, so nothing in either half needs more than six colours — and the twelve
+    together need no more than six, because no week holds a course from both.
+    """
+    sessions: list[Session] = []
+    assignments: list[Assignment] = []
+    course_of: dict[SessionId, CourseId] = {}
+    for half, (group, room) in enumerate(((BATCH_A, HALL), (BATCH_B, STUDIO))):
+        for index in range(6):
+            session_id = SessionId(300 + half * 10 + index)
+            sessions.append(
+                Session(
+                    id=session_id,
+                    kind=SessionKind.LECTURE,
+                    duration_slots=1,
+                    attendee_ids=frozenset({group}),
+                    instructor_ids=frozenset({InstructorId(20 + half)}),
+                )
+            )
+            assignments.append(
+                Assignment(
+                    id=AssignmentId(300 + half * 10 + index),
+                    session_id=session_id,
+                    start_slot=index,
+                    room_id=room,
+                )
+            )
+            course_of[session_id] = CourseId(300 + half * 10 + index)
+
+    return Snapshot.of(
+        grid=GRID,
+        sessions=sessions,
+        rooms=ROOMS,
+        groups=GROUPS,
+        assignments=assignments,
+        course_of=course_of,
+    )

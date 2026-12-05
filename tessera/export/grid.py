@@ -33,6 +33,7 @@ a renderer that positions rather than spans — the native grid does — can dra
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -45,21 +46,28 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DAY_NAMES",
+    "TINT_SLOTS",
     "Block",
     "Cell",
     "Labels",
     "Pivot",
     "Row",
     "Subject",
+    "Tints",
     "Week",
     "broken_by_session",
     "occupied",
     "subjects",
+    "tints",
     "week",
     "weeks",
 ]
 
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+#: How many course colours the palette has. Eight rather than one per course: no palette has
+#: sixty distinguishable hues, and `tints` spends these eight where they are actually read.
+TINT_SLOTS = 8
 
 #: Hard rules a placement breaks, by session. Empty for a solved timetable, which is what a
 #: valid one is — but a timetable is also something a person edits, and a grid that could not
@@ -96,6 +104,43 @@ class Labels:
 
 
 @dataclass(frozen=True, slots=True)
+class Tints:
+    """Which of the eight colours each course is drawn in.
+
+    P7 Act 7 asks for colour by course, *"consistent everywhere, so patterns are visible at a
+    glance"*, and the palette it has to live in reserves colour for meaning — a violation, a
+    pin — rather than spending it on chrome. So the colour has to be quiet, and it has to be
+    the same colour for the same course in all three pivots, which rules out assigning hues in
+    the order a week happens to mention them.
+
+    Assigned here rather than in a renderer for the reason the whole module exists: the
+    console page, the grid route and 6.2's export would otherwise each decide, and three
+    readings of *what colour is CS301* is the drift #311 was written about.
+    """
+
+    of_course: Mapping[int, int]
+    reused: int = 0
+    """Courses that had to take a colour already next to them, because every one of the eight
+    was in use by a course sharing a week.
+
+    **Not a fault, and not rare.** A week holding more than eight distinct courses cannot be
+    eight-coloured by anything, and a generated department holds thirteen — so this is 82 of
+    166 courses at `dept(500,40)`. What it bounds is the ambition: the colouring spends the
+    palette where courses are read together and admits where it ran out. `Week.tint_repeats`
+    is the number worth showing somebody, because it is about the week they are looking at."""
+
+    def slot(self, course_id: int | None) -> int:
+        """A course with no colour of its own gets the first one, which is also what a session
+        with no course gets. Both are ordinary — `course_of` is supplied rather than derived."""
+        return 0 if course_id is None else self.of_course.get(int(course_id), 0)
+
+    @classmethod
+    def none(cls) -> Tints:
+        """Everything in the first colour. For a caller that does not want them computed."""
+        return cls(of_course={})
+
+
+@dataclass(frozen=True, slots=True)
 class Subject:
     """One thing a week can be read for: a group, an instructor or a room."""
 
@@ -120,6 +165,7 @@ class Block:
     attendees: tuple[str, ...]
     is_pinned: bool
     broken_rules: tuple[str, ...] = ()
+    tint_slot: int = 0
 
     @property
     def is_broken(self) -> bool:
@@ -174,6 +220,15 @@ class Week:
     """Slots holding more than one block. A count rather than a flag because a header says
     *"two clashes"* and a flag would make somebody hunt for them."""
 
+    tint_repeats: int = field(default=0)
+    """Courses in *this* week that could be mistaken for another, because they share a colour.
+
+    Measured rather than assumed, and the measurement corrected the plan: a generated
+    department puts **thirteen distinct courses in one week**, which eight colours cannot
+    separate however they are assigned, so `Tints.reused` is routinely non-zero at department
+    scale and a term-level warning built on it would fire always and mean nothing. This is the
+    number somebody can check against the week in front of them."""
+
     @property
     def is_empty(self) -> bool:
         return self.blocks == 0
@@ -205,11 +260,61 @@ def subjects(snapshot: Snapshot, labels: Labels, by: Pivot) -> tuple[Subject, ..
     return tuple(sorted(named, key=lambda subject: (subject.name, subject.id)))
 
 
+def tints(snapshot: Snapshot) -> Tints:
+    """A colour per course, spent where two courses are actually read side by side.
+
+    Two courses collide visibly only when they appear in **one subject's week** — a group's, an
+    instructor's or a room's. So that is the graph: an edge between two courses that share a
+    week, and a greedy colouring of it. Courses that never share a week share a colour and
+    nobody can tell.
+
+    The obvious alternative is a hash of the course id, and it collides at exactly the scale
+    that matters: a group takes five to eight courses a week, and the chance that two of them
+    land on the same one of eight hues is 0.79 at five and 0.99 at eight. Assigning per
+    rendered week instead would never collide and would give one course three colours across
+    the three pivots, which is the half of P7's requirement that says *consistent everywhere*.
+
+    Greedy in ascending course id, so the answer is stable: adding a course appends rather than
+    repainting. Past eight mutually overlapping courses the palette runs out and the colour
+    reused is the one fewest neighbours already use — `reused` says how often, because a
+    silently repeated colour is worse than an admitted one, and nothing is ever distinguished
+    by colour alone anyway.
+    """
+    courses_of_subject: dict[tuple[str, int], set[int]] = {}
+    for placement in snapshot.placements.values():
+        taught = snapshot.course_of.get(placement.session_id)
+        if taught is None:
+            continue
+        for by in Pivot:
+            for subject_id in _subject_ids(snapshot, placement, by):
+                courses_of_subject.setdefault((by.value, subject_id), set()).add(int(taught))
+
+    neighbours: dict[int, set[int]] = {}
+    for shared in courses_of_subject.values():
+        for one in shared:
+            neighbours.setdefault(one, set()).update(shared - {one})
+
+    chosen: dict[int, int] = {}
+    reused = 0
+    for course_id in sorted(neighbours):
+        beside = {chosen[other] for other in neighbours[course_id] if other in chosen}
+        free = [slot for slot in range(TINT_SLOTS) if slot not in beside]
+        if free:
+            chosen[course_id] = free[0]
+            continue
+        crowding = Counter(chosen[other] for other in neighbours[course_id] if other in chosen)
+        chosen[course_id] = min(range(TINT_SLOTS), key=lambda slot: (crowding[slot], slot))
+        reused += 1
+
+    return Tints(of_course=chosen, reused=reused)
+
+
 def week(
     snapshot: Snapshot,
     labels: Labels,
     subject: Subject,
     broken: Broken | None = None,
+    palette: Tints | None = None,
 ) -> Week:
     """One subject's week.
 
@@ -223,7 +328,7 @@ def week(
         (one for one in snapshot.placements.values() if _belongs(snapshot, one, subject)),
         key=lambda one: int(one.session_id),
     )
-    return _drawn(snapshot, labels, subject, held, broken)
+    return _drawn(snapshot, labels, subject, held, broken, palette)
 
 
 def weeks(
@@ -231,6 +336,7 @@ def weeks(
     labels: Labels,
     by: Pivot,
     broken: Broken | None = None,
+    palette: Tints | None = None,
 ) -> tuple[Week, ...]:
     """Every subject's week. What the static export writes and what the route serves.
 
@@ -249,7 +355,7 @@ def weeks(
         mine.sort(key=lambda one: int(one.session_id))
 
     return tuple(
-        _drawn(snapshot, labels, subject, held.get(subject.id, ()), broken)
+        _drawn(snapshot, labels, subject, held.get(subject.id, ()), broken, palette)
         for subject in subjects(snapshot, labels, by)
     )
 
@@ -289,12 +395,13 @@ def _drawn(
     subject: Subject,
     held: Sequence[Placement],
     broken: Broken | None,
+    palette: Tints | None,
 ) -> Week:
     """One subject's week, from the placements already known to be on it."""
     grid = snapshot.grid
     starts: dict[int, tuple[Block, ...]] = {}
     for placement in held:
-        block = _block(snapshot, labels, placement, broken or {})
+        block = _block(snapshot, labels, placement, broken or {}, palette or Tints.none())
         starts[block.start_slot] = (*starts.get(block.start_slot, ()), block)
 
     spans, covered = _geometry(grid.slots_per_day, starts)
@@ -317,12 +424,18 @@ def _drawn(
         for slot_of_day in range(grid.slots_per_day)
     ]
 
+    courses_by_tint: dict[int, set[str]] = {}
+    for here in starts.values():
+        for block in here:
+            courses_by_tint.setdefault(block.tint_slot, set()).add(block.course)
+
     return Week(
         subject=subject,
         days=DAY_NAMES[: grid.days],
         rows=tuple(rows),
         blocks=len(held),
         clashes=sum(1 for here in starts.values() if len(here) > 1),
+        tint_repeats=sum(len(shared) - 1 for shared in courses_by_tint.values() if len(shared) > 1),
     )
 
 
@@ -360,8 +473,8 @@ def _geometry(
 def _subject_ids(snapshot: Snapshot, placement: Placement, by: Pivot) -> Iterable[int]:
     """Whose weeks this placement appears on, under one pivot.
 
-    The single reading of that question. `_belongs`, `weeks` and `occupied` all go through
-    it rather than each walking the session their own way, which is how `occupied`
+    The single reading of that question. `_belongs`, `weeks`, `occupied` and `tints` all go
+    through it rather than each walking the session their own way, which is how `occupied`
     and the drawn week came to be asserted equal by a test instead of by construction.
     """
     if by is Pivot.ROOM:
@@ -386,6 +499,7 @@ def _block(
     labels: Labels,
     placement: Placement,
     broken: Broken,
+    palette: Tints,
 ) -> Block:
     session = snapshot.sessions[placement.session_id]
     course_id = snapshot.course_of.get(placement.session_id)
@@ -410,6 +524,7 @@ def _block(
         ),
         is_pinned=placement.is_pinned,
         broken_rules=tuple(broken.get(placement.session_id, ())),
+        tint_slot=palette.slot(course_id),
     )
 
 
