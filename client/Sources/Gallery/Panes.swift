@@ -30,6 +30,11 @@ struct FoundationsPane: View {
             }
             .id(Entry.colour)
 
+            ContentSection("Course colour", appearance: appearance) {
+                CourseColourSpecimen(appearance: appearance)
+            }
+            .id(Entry.courseColour)
+
             ContentSection("Type", appearance: appearance) {
                 VStack(alignment: .leading, spacing: Spacing.regular.points) {
                     ForEach(Typography.allCases, id: \.self) { style in
@@ -141,6 +146,8 @@ struct DataPane: View {
     /// Wednesday afternoon, so the specimen opens with something to look at and something
     /// to drag away.
     @State private var blockedSlots: Set<Int> = [21, 22, 23]
+    @State private var selectedSession: WeekBlock.ID? = 6
+    @State private var zoom = WeekGrid.Zoom.standard
 
     // Numeric columns go last. A right-aligned figure followed by a left-aligned word
     // reads as one field — "60 published" — however much space is between them, because
@@ -195,7 +202,7 @@ struct DataPane: View {
             // The one component that is a *gesture* rather than a control, so the specimen
             // is live: a still picture of it says nothing about whether dragging across a
             // range works, and that is the whole feature.
-            ContentSection("Availability", showsRule: false, appearance: appearance) {
+            ContentSection("Availability", appearance: appearance) {
                 AvailabilityGrid(
                     week: .init(
                         days: 5,
@@ -211,6 +218,82 @@ struct DataPane: View {
                 )
             }
             .id(Entry.availability)
+
+            // Live: selection, hover, the arrow keys and pinch all work here, against a
+            // week that has a clash, an overlap, a pin and a dimmed block in it.
+            ContentSection("Timetable week", showsRule: false, appearance: appearance) {
+                VStack(alignment: .leading, spacing: Spacing.regular.points) {
+                    HStack(spacing: Spacing.snug.points) {
+                        ActionButton(enabled: zoom.canZoomOut, appearance: appearance, action: { zoom = zoom.zoomedOut }) {
+                            Text("Zoom out")
+                        }
+                        ActionButton(enabled: zoom.canZoomIn, appearance: appearance, action: { zoom = zoom.zoomedIn }) {
+                            Text("Zoom in")
+                        }
+                        Text("\(Int(zoom.rowHeight)) pt rows")
+                            .font(Typography.data.font)
+                            .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
+                    }
+                    WeekGrid(
+                        week: WeekSpecimen.week,
+                        blocks: WeekSpecimen.blocks,
+                        selection: $selectedSession,
+                        zoom: $zoom,
+                        dimmed: WeekSpecimen.dimmed,
+                        presentation: .whole,
+                        appearance: appearance
+                    )
+                }
+            }
+            .id(Entry.timetable)
         }
+    }
+}
+
+/// The eight course tints as blocks, with the numbers the suite asserts beside them.
+struct CourseColourSpecimen: View {
+    let appearance: Appearance
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular.points) {
+            HStack(spacing: Spacing.snug.points) {
+                ForEach(CourseTint.all, id: \.self) { tint in
+                    HStack(spacing: 0) {
+                        Rectangle().fill(appearance.swiftUIEdge(tint)).frame(width: 3)
+                        VStack(alignment: .leading, spacing: Spacing.hairline.points) {
+                            Text("CS10\(tint.slot)")
+                                .font(Typography.caption.font.weight(.semibold))
+                                .foregroundStyle(appearance.swiftUI(TextRole.primary))
+                            Text(ratio(tint))
+                                .font(Typography.caption.font.monospacedDigit())
+                                .foregroundStyle(appearance.swiftUI(TextRole.secondary))
+                        }
+                        .padding(.horizontal, Spacing.tight.points)
+                        .padding(.vertical, Spacing.tight.points)
+                        Spacer(minLength: 0)
+                    }
+                    .background(appearance.swiftUIFill(tint))
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.control.points, style: .continuous))
+                }
+            }
+            Text(separation)
+                .font(Typography.caption.font.monospacedDigit())
+                .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
+        }
+    }
+
+    /// The weakest promised text on this fill.
+    private func ratio(_ tint: CourseTint) -> String {
+        let worst = CourseTint.promisedText
+            .map { appearance.colour($0).contrast(with: appearance.fill(tint)) }
+            .min() ?? 0
+        return String(format: "%.1f:1", worst)
+    }
+
+    private var separation: String {
+        let parts = ColourVision.allCases.map { vision in
+            String(format: "%@ ΔE %.1f", vision.rawValue, appearance.closestCourseEdges(seenWith: vision).difference)
+        }
+        return "closest pair of edges — " + parts.joined(separator: " · ")
     }
 }

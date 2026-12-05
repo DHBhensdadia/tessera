@@ -307,21 +307,22 @@ enum Section: String, CaseIterable {
 /// One thing you can look at. Also the scroll anchor of the card that shows it, which is
 /// what lets the sidebar select something already on screen without redrawing the pane.
 enum Entry: String, CaseIterable, Hashable {
-    case colour, type, shape
+    case colour, courseColour, type, shape
     case buttons, fields, empty
-    case tables, rows, badges, availability
+    case tables, rows, badges, availability, timetable
 
     var section: Section {
         switch self {
-        case .colour, .type, .shape: .foundations
+        case .colour, .courseColour, .type, .shape: .foundations
         case .buttons, .fields, .empty: .components
-        case .tables, .rows, .badges, .availability: .data
+        case .tables, .rows, .badges, .availability, .timetable: .data
         }
     }
 
     var title: String {
         switch self {
         case .colour: "Colour"
+        case .courseColour: "Course colour"
         case .type: "Type"
         case .shape: "Shape"
         case .buttons: "Buttons"
@@ -331,6 +332,7 @@ enum Entry: String, CaseIterable, Hashable {
         case .rows: "List rows"
         case .badges: "Badges"
         case .availability: "Availability"
+        case .timetable: "Timetable week"
         }
     }
 }

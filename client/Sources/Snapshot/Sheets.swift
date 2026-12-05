@@ -7,11 +7,12 @@ enum Sheet: String, CaseIterable {
     case palette
     case shapes
     case components
+    case timetable
 
     var width: CGFloat {
         switch self {
         case .palette, .shapes: 760
-        case .components: 860
+        case .components, .timetable: 860
         }
     }
 
@@ -21,6 +22,7 @@ enum Sheet: String, CaseIterable {
         case .palette: PaletteSheet(appearance: appearance)
         case .shapes: ShapeSheet(appearance: appearance)
         case .components: ComponentSheet(appearance: appearance)
+        case .timetable: TimetableSheet(appearance: appearance)
         }
     }
 }
@@ -263,6 +265,76 @@ struct ShapeSheet: View {
         }
         .padding(Spacing.page.points)
         .background(appearance.swiftUI(SurfaceRole.base))
+    }
+}
+
+/// The timetable grid and the eight course tints, photographed — because a palette that
+/// passes every arithmetic check can still look wrong, and that is only found by looking.
+///
+/// The grid is drawn with one block selected and another hovered, pinned the way a
+/// specimen pins a button's state, so the overlay layer is in the picture too.
+struct TimetableSheet: View {
+    let appearance: Appearance
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.section.points) {
+            Header("Timetable", appearance: appearance, note: appearance.scheme.rawValue)
+
+            Caption("course tints — fill, edge, and the weakest promised text on each", appearance: appearance)
+            HStack(spacing: Spacing.snug.points) {
+                ForEach(CourseTint.all, id: \.self) { tint in
+                    swatch(tint)
+                }
+            }
+            Text(separation)
+                .font(Typography.data.font)
+                .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
+
+            Caption("one week — a clash, an overlap, a pin, a dimmed block, one selected, one hovered", appearance: appearance)
+            WeekGrid(
+                week: WeekSpecimen.week,
+                blocks: WeekSpecimen.blocks,
+                selection: .constant(6),
+                dimmed: WeekSpecimen.dimmed,
+                hover: 8,
+                presentation: .whole,
+                appearance: appearance
+            )
+        }
+        .padding(Spacing.page.points)
+        .background(appearance.swiftUI(SurfaceRole.base))
+    }
+
+    private func swatch(_ tint: CourseTint) -> some View {
+        let worst = CourseTint.promisedText
+            .map { appearance.colour($0).contrast(with: appearance.fill(tint)) }
+            .min() ?? 0
+        let edge = appearance.edge(tint).contrast(with: appearance.fill(tint))
+        return HStack(spacing: 0) {
+            Rectangle().fill(appearance.swiftUIEdge(tint)).frame(width: 3)
+            VStack(alignment: .leading, spacing: Spacing.hairline.points) {
+                Text("CS10\(tint.slot)")
+                    .font(Typography.caption.font.weight(.semibold))
+                    .foregroundStyle(appearance.swiftUI(TextRole.primary))
+                Text(String(format: "text %.1f", worst))
+                    .font(Typography.caption.font.monospacedDigit())
+                    .foregroundStyle(appearance.swiftUI(TextRole.secondary))
+                Text(String(format: "edge %.1f", edge))
+                    .font(Typography.caption.font.monospacedDigit())
+                    .foregroundStyle(appearance.swiftUI(TextRole.secondary))
+            }
+            .padding(Spacing.tight.points)
+            Spacer(minLength: 0)
+        }
+        .background(appearance.swiftUIFill(tint))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.control.points, style: .continuous))
+    }
+
+    private var separation: String {
+        ColourVision.allCases.map { vision in
+            let closest = appearance.closestCourseEdges(seenWith: vision)
+            return String(format: "%@ %d↔%d ΔE %.1f", vision.rawValue, closest.0.slot, closest.1.slot, closest.difference)
+        }.joined(separator: "   ")
     }
 }
 
