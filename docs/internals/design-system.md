@@ -148,7 +148,7 @@ reuse.
 
 ## What the tests prove, and what they do not
 
-**61 tests, none of which look at a pixel.** Snapshot testing was considered and rejected:
+**None of the tests look at a pixel.** Snapshot testing was considered and rejected:
 the exit test asks for correct rendering on macOS 14 *and* 26, two versions that are
 supposed to differ, so a pixel comparison would fail on exactly the thing the design
 intends. It goes to the backlog for when the layout settles.
@@ -270,6 +270,17 @@ The general lesson, which is cheap to state and was expensive to learn: **a toke
 value, but a role has a job, and the job can be scheme-dependent even when the value is
 not.**
 
+## Colour that carries identity
+
+The palette spends colour on meaning, and until 5.1 every meaning was a state: positive,
+warning, critical, focus. Course colour is the first identity colour. It is allowed because
+which course a block belongs to is the second thing a person reads in it, after when it is.
+It is fenced in three ways: a quiet fill that text stays legible on, a saturated edge that
+carries the hue, and a red that stays reserved for faults. Its sixteen values per scheme
+were found by search against arithmetic checks rather than picked by eye. The checks
+include colour-blind separation, computed in `Vision.swift` the same way `Colour` computes
+contrast. [The timetable grid](timetable-grid.md) has the method.
+
 ## Files
 
 | | |
@@ -281,6 +292,8 @@ not.**
 | `client/Sources/DesignSystem/Components/` | buttons, fields, rows, badges, cards, empty states |
 | `client/Sources/DesignSystem/Components/Grouping.swift` | `Rule`, `SectionLabel`, `ContentSection`, `Panel` |
 | `client/Sources/DesignSystem/Components/DataTable.swift` | a table as a grid of rules |
+| `client/Sources/DesignSystem/Components/WeekGrid.swift` | the timetable week — see [the timetable grid](timetable-grid.md) |
+| `client/Sources/DesignSystem/Tokens/Vision.swift` | OKLab and colour-blindness simulation, beside the contrast maths |
 | `client/Sources/Gallery/` | the system, shown as an application built out of itself |
 | `client/Sources/Snapshot/` | the same sheets rendered to PNG offscreen, with no display |
 
