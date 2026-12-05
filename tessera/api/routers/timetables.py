@@ -9,6 +9,8 @@ institutions, in production. An endpoint that can be misused eventually is.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from fastapi import APIRouter, Query, status
 from fastapi.responses import StreamingResponse
 
@@ -37,12 +39,17 @@ from tessera.api.schemas import (
     Violation,
     ViolationReport,
 )
+from tessera.domain.ids import CourseId
 from tessera.domain.timetable import Timetable, TimetableStatus
-from tessera.domain.validation import validate
+from tessera.domain.validation import Placement, Snapshot, validate
 from tessera.domain.validation.violation import Violation as DomainViolation
 from tessera.export import grid
+from tessera.repository import calendar as calendar_repo
 from tessera.repository import snapshot as snapshot_repo
 from tessera.repository import timetables as timetables_repo
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 router = APIRouter(prefix="/api/v1", tags=["timetables"])
 ERRORS = problem_responses(404, 409, 422, 501)
@@ -55,8 +62,12 @@ ERRORS = problem_responses(404, 409, 422, 501)
 def list_timetables(term_id: int, db: Db, status_filter: str | None = None) -> Page[TimetableRead]:
     """A term's candidates, newest first — which is almost always the one just generated."""
     wanted = TimetableStatus(status_filter) if status_filter else None
+    # Counted once for the whole list rather than once per candidate: every row needs it to
+    # say how much of the term it places, and a term's session count is the same for all of
+    # them.
+    sessions = calendar_repo.term_session_count(db, term_id)
     items = [
-        _read(db, timetable)
+        _read(db, timetable, session_count=sessions)
         for timetable in timetables_repo.list_timetables(db, term_id=term_id, status=wanted)
     ]
     return Page(items=items, total=len(items))
@@ -102,9 +113,24 @@ def delete_timetable(timetable_id: int, db: Db) -> None:
     timetables_repo.delete_timetable(db, timetable_id)
 
 
-def _read(db: Db, timetable: Timetable) -> TimetableRead:
-    """One timetable, with the count a list view needs and would otherwise fetch rows for."""
+def _read(db: Db, timetable: Timetable, *, session_count: int | None = None) -> TimetableRead:
+    """One timetable, with the two counts a list view needs and would otherwise fetch rows for.
+
+    `session_count` is accepted rather than always looked up so that a list of candidates
+    resolves it once; a single read resolves it here.
+
+    **Both counts, not one.** `assignment_count` alone says a timetable places 480 sessions
+    and nothing about whether that is all of them. The console has shown the difference since
+    4.8 and the API had no way to say it, so a native grid would have drawn a complete-looking
+    week for a term twenty sessions short.
+    """
     assert timetable.id is not None
+    placed = timetables_repo.assignment_count(db, timetable.id)
+    expected = (
+        session_count
+        if session_count is not None
+        else calendar_repo.term_session_count(db, int(timetable.term_id or 0))
+    )
     return TimetableRead(
         id=timetable.id,
         term_id=timetable.term_id or 0,
@@ -116,7 +142,8 @@ def _read(db: Db, timetable: Timetable) -> TimetableRead:
         created_at=timetable.created_at,
         published_at=timetable.published_at,
         is_editable=timetable.is_editable,
-        assignment_count=timetables_repo.assignment_count(db, timetable.id),
+        assignment_count=placed,
+        unplaced_count=max(0, expected - placed),
     )
 
 
@@ -147,11 +174,100 @@ def publish_timetable(timetable_id: int) -> TimetableRead:
 )
 def list_assignments(
     timetable_id: int,
+    db: Db,
     group_id: int | None = None,
     instructor_id: int | None = None,
     room_id: int | None = None,
 ) -> Page[AssignmentRead]:
-    pending("5.1")
+    """A timetable's placements, optionally narrowed to whose week they are on.
+
+    **Filtered through the projection, not through SQL.** `WHERE group_id = ?` would answer a
+    different question from the one the grid draws: a lecture to an intake is on every batch's
+    week, and `Snapshot.leaves` is where that is resolved. Two readings of *whose week is this*
+    is what `tessera.export.grid` exists to prevent, so this route asks it the same way the
+    grid and the console page do — at the cost of one snapshot load, which is what the grid
+    route already pays.
+
+    Several filters narrow together. The grid draws from `GET …/grid`; this is the per-session
+    detail an inspector reads, and 5.2 is its first consumer.
+    """
+    timetable = timetables_repo.get_timetable(db, timetable_id)
+    term_id = int(timetable.term_id or 0)
+    term = snapshot_repo.load(db, term_id, seed_timetable_id=timetable_id)
+    labels = targets.labels(db, term_id=term_id)
+
+    wanted: set[int] | None = None
+    for subject_id, kind in (
+        (group_id, grid.Pivot.GROUP),
+        (instructor_id, grid.Pivot.INSTRUCTOR),
+        (room_id, grid.Pivot.ROOM),
+    ):
+        if subject_id is None:
+            continue
+        on_it = {
+            int(one.session_id)
+            for one in grid.placements_of(
+                term, grid.Subject(kind=kind, id=subject_id, name=_name(labels, kind, subject_id))
+            )
+        }
+        wanted = on_it if wanted is None else wanted & on_it
+
+    items = [
+        _assignment(term, labels, placement)
+        for placement in sorted(term.placements.values(), key=lambda one: int(one.session_id))
+        if wanted is None or int(placement.session_id) in wanted
+    ]
+    return Page(items=items, total=len(items))
+
+
+def _assignment(term: Snapshot, labels: grid.Labels, placement: Placement) -> AssignmentRead:
+    """One placement, with every name already resolved.
+
+    Ids *and* names, where the grid carries names alone: a grid draws text, an inspector offers
+    somewhere to go next, and #168 is the decision that says resolving them is one module's job.
+    """
+    session = term.sessions[placement.session_id]
+    course_id = term.course_of.get(placement.session_id)
+    return AssignmentRead(
+        id=int(placement.assignment_id) if placement.assignment_id else 0,
+        session_id=int(placement.session_id),
+        start_slot=int(placement.start_slot),
+        end_slot=int(placement.start_slot) + session.duration_slots,
+        room=_reference(labels.rooms, int(placement.room_id), "room"),
+        is_pinned=placement.is_pinned,
+        course=_course_reference(labels, course_id),
+        instructors=[
+            _reference(labels.instructors, int(one), "instructor")
+            for one in sorted(int(x) for x in session.instructor_ids)
+        ],
+        attendees=[
+            _reference(labels.groups, int(one), "group")
+            for one in sorted(int(x) for x in session.attendee_ids)
+        ],
+    )
+
+
+def _reference(names: Mapping[int, str], subject_id: int, kind: str) -> Reference:
+    return Reference(id=subject_id, name=names.get(subject_id, f"{kind} {subject_id}"))
+
+
+def _course_reference(labels: grid.Labels, course_id: CourseId | None) -> Reference | None:
+    """A session with no course has none, which is ordinary: `course_of` is supplied rather
+    than derived, and 6.2 renders fixtures that leave it out."""
+    if course_id is None:
+        return None
+    return _reference(labels.courses, int(course_id), "course")
+
+
+def _name(labels: grid.Labels, kind: grid.Pivot, subject_id: int) -> str:
+    """A `Subject` needs a name and a filter does not read it. Resolved anyway rather than
+    passed as an empty string, because an empty name in a log is a question nobody can answer.
+    """
+    if kind is grid.Pivot.ROOM:
+        return labels.rooms.get(subject_id, f"room {subject_id}")
+    if kind is grid.Pivot.INSTRUCTOR:
+        return labels.instructors.get(subject_id, f"instructor {subject_id}")
+    return labels.groups.get(subject_id, f"group {subject_id}")
 
 
 @router.post(
@@ -301,6 +417,7 @@ def grid_view(
     timetable = timetables_repo.get_timetable(db, timetable_id)
     term = snapshot_repo.load(db, int(timetable.term_id or 0), seed_timetable_id=timetable_id)
     broken = grid.broken_by_session(term)
+    palette = grid.tints(term)
     by = grid.Pivot(pivot)
     wanted = {int(one) for one in subject_ids.split(",") if one.strip()}
 
@@ -310,10 +427,10 @@ def grid_view(
     # `weeks` for everything and filtering afterwards would do the work for a thousand
     # instructors to answer about one.
     drawn = (
-        grid.weeks(term, labels, by, broken)
+        grid.weeks(term, labels, by, broken, palette)
         if not wanted
         else tuple(
-            grid.week(term, labels, subject, broken)
+            grid.week(term, labels, subject, broken, palette)
             for subject in grid.subjects(term, labels, by)
             if subject.id in wanted
         )
@@ -329,12 +446,19 @@ def grid_view(
                     assignment_id=block.assignment_id or 0,
                     session_id=block.session_id,
                     label=block.course,
+                    kind=block.kind,
                     room=Reference(id=block.room_id, name=block.room),
+                    instructors=list(block.instructors),
+                    attendees=list(block.attendees),
                     is_pinned=block.is_pinned,
                     has_violation=block.is_broken,
+                    broken_rules=list(block.broken_rules),
+                    tint_slot=block.tint_slot,
                 )
                 for block in _blocks(week)
             ],
+            clashes=week.clashes,
+            tint_repeats=week.tint_repeats,
         )
         for week in drawn
     ]
@@ -346,6 +470,7 @@ def grid_view(
         slots_per_day=term.grid.slots_per_day,
         break_slots=sorted(term.grid.break_slots),
         columns=columns,
+        tints_reused=palette.reused,
     )
 
 

@@ -41,6 +41,13 @@ class TimetableRead(Wire):
         default=True, description="Published and archived timetables fork on edit."
     )
     assignment_count: int = 0
+    unplaced_count: int = Field(
+        default=0,
+        description="Sessions in the term with nowhere to be. **Not a violation** — a "
+        "half-built timetable is the normal state while somebody is working on one — but a "
+        "grid that omits them draws a complete-looking week for a term that is twenty sessions "
+        "short, which is the one thing a reader cannot check by looking.",
+    )
 
 
 class AssignmentCreate(Wire):
@@ -186,14 +193,41 @@ class ComparisonReport(Wire):
 
 
 class GridCell(Wire):
+    """One placed session, as it appears in somebody's week.
+
+    Everything here is already on `tessera.export.grid.Block`; until 5.1 the route threw half
+    of it away, so a native grid built on this contract would have shown strictly less than the
+    browser console it replaces — which draws the instructors and names the rules a placement
+    breaks. Carrying them costs 60 % of the payload, measured, and the payload is fetched once
+    per pivot rather than once per subject.
+    """
+
     start_slot: int
     duration_slots: int
     assignment_id: int
     session_id: int
     label: str
+    kind: str = Field(default="", description="Lecture, lab, tutorial — it shapes the block.")
     room: Reference | None = None
+    instructors: list[str] = Field(default_factory=list)
+    attendees: list[str] = Field(
+        default_factory=list,
+        description="The groups the *session* names, not the leaf whose week this is: a block "
+        "on Batch A's timetable saying 'Year 1' is what tells a reader it is a shared lecture.",
+    )
     is_pinned: bool = False
     has_violation: bool = False
+    broken_rules: list[str] = Field(
+        default_factory=list,
+        description="Which hard rules this placement breaks, by the stable key `Violation.rule` "
+        "uses. Empty for anything a solve produced.",
+    )
+    tint_slot: int = Field(
+        default=0,
+        description="Which of the eight course colours to draw this in. Assigned by the engine "
+        "so that two courses sharing somebody's week never share a colour while the palette "
+        "holds, and so that one course is the same colour in all three pivots.",
+    )
 
 
 class GridColumn(Wire):
@@ -201,6 +235,19 @@ class GridColumn(Wire):
 
     subject: Reference
     cells: list[GridCell] = Field(default_factory=list)
+    clashes: int = Field(
+        default=0,
+        description="Slots in this subject's week holding more than one session. A count "
+        "rather than a flag, because a header says 'two clashes' and a flag makes somebody "
+        "hunt for them.",
+    )
+    tint_repeats: int = Field(
+        default=0,
+        description="Courses in this week that share a colour with another course in it, and "
+        "so could be mistaken for it. Eight colours cannot separate a week holding more than "
+        "eight distinct courses; this says how far short the palette fell for the week being "
+        "drawn, which is the only place somebody could notice.",
+    )
 
 
 class GridView(Wire):
@@ -216,3 +263,11 @@ class GridView(Wire):
     slots_per_day: int
     break_slots: list[int] = Field(default_factory=list)
     columns: list[GridColumn] = Field(default_factory=list)
+    tints_reused: int = Field(
+        default=0,
+        description="Courses in the whole term that had to take a colour already used by a "
+        "course they share a week with. Not rare and not a fault: a week holding more than "
+        "eight distinct courses cannot be eight-coloured by anything, and a department-sized "
+        "term holds thirteen. Prefer `GridColumn.tint_repeats` for anything shown to a "
+        "person — it is about the week in front of them.",
+    )

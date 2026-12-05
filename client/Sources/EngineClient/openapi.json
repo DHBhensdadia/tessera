@@ -1011,10 +1011,27 @@
         "type": "object"
       },
       "GridCell": {
+        "description": "One placed session, as it appears in somebody's week.\n\nEverything here is already on `tessera.export.grid.Block`; until 5.1 the route threw half\nof it away, so a native grid built on this contract would have shown strictly less than the\nbrowser console it replaces \u2014 which draws the instructors and names the rules a placement\nbreaks. Carrying them costs 60 % of the payload, measured, and the payload is fetched once\nper pivot rather than once per subject.",
         "properties": {
           "assignment_id": {
             "title": "Assignment Id",
             "type": "integer"
+          },
+          "attendees": {
+            "description": "The groups the *session* names, not the leaf whose week this is: a block on Batch A's timetable saying 'Year 1' is what tells a reader it is a shared lecture.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Attendees",
+            "type": "array"
+          },
+          "broken_rules": {
+            "description": "Which hard rules this placement breaks, by the stable key `Violation.rule` uses. Empty for anything a solve produced.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Broken Rules",
+            "type": "array"
           },
           "duration_slots": {
             "title": "Duration Slots",
@@ -1025,10 +1042,23 @@
             "title": "Has Violation",
             "type": "boolean"
           },
+          "instructors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Instructors",
+            "type": "array"
+          },
           "is_pinned": {
             "default": false,
             "title": "Is Pinned",
             "type": "boolean"
+          },
+          "kind": {
+            "default": "",
+            "description": "Lecture, lab, tutorial \u2014 it shapes the block.",
+            "title": "Kind",
+            "type": "string"
           },
           "label": {
             "title": "Label",
@@ -1062,6 +1092,12 @@
           "start_slot": {
             "title": "Start Slot",
             "type": "integer"
+          },
+          "tint_slot": {
+            "default": 0,
+            "description": "Which of the eight course colours to draw this in. Assigned by the engine so that two courses sharing somebody's week never share a colour while the palette holds, and so that one course is the same colour in all three pivots.",
+            "title": "Tint Slot",
+            "type": "integer"
           }
         },
         "required": [
@@ -1084,8 +1120,20 @@
             "title": "Cells",
             "type": "array"
           },
+          "clashes": {
+            "default": 0,
+            "description": "Slots in this subject's week holding more than one session. A count rather than a flag, because a header says 'two clashes' and a flag makes somebody hunt for them.",
+            "title": "Clashes",
+            "type": "integer"
+          },
           "subject": {
             "$ref": "#/components/schemas/Reference"
+          },
+          "tint_repeats": {
+            "default": 0,
+            "description": "Courses in this week that share a colour with another course in it, and so could be mistaken for it. Eight colours cannot separate a week holding more than eight distinct courses; this says how far short the palette fell for the week being drawn, which is the only place somebody could notice.",
+            "title": "Tint Repeats",
+            "type": "integer"
           }
         },
         "required": [
@@ -1125,6 +1173,12 @@
           },
           "timetable_id": {
             "title": "Timetable Id",
+            "type": "integer"
+          },
+          "tints_reused": {
+            "default": 0,
+            "description": "Courses in the whole term that had to take a colour already used by a course they share a week with. Not rare and not a fault: a week holding more than eight distinct courses cannot be eight-coloured by anything, and a department-sized term holds thirteen. Prefer `GridColumn.tint_repeats` for anything shown to a person \u2014 it is about the week in front of them.",
+            "title": "Tints Reused",
             "type": "integer"
           }
         },
@@ -3647,6 +3701,12 @@
           },
           "term_id": {
             "title": "Term Id",
+            "type": "integer"
+          },
+          "unplaced_count": {
+            "default": 0,
+            "description": "Sessions in the term with nowhere to be. **Not a violation** \u2014 a half-built timetable is the normal state while somebody is working on one \u2014 but a grid that omits them draws a complete-looking week for a term that is twenty sessions short, which is the one thing a reader cannot check by looking.",
+            "title": "Unplaced Count",
             "type": "integer"
           }
         },
@@ -11372,6 +11432,7 @@
     },
     "/api/v1/timetables/{timetable_id}/assignments": {
       "get": {
+        "description": "A timetable's placements, optionally narrowed to whose week they are on.\n\n**Filtered through the projection, not through SQL.** `WHERE group_id = ?` would answer a\ndifferent question from the one the grid draws: a lecture to an intake is on every batch's\nweek, and `Snapshot.leaves` is where that is resolved. Two readings of *whose week is this*\nis what `tessera.export.grid` exists to prevent, so this route asks it the same way the\ngrid and the console page do \u2014 at the cost of one snapshot load, which is what the grid\nroute already pays.\n\nSeveral filters narrow together. The grid draws from `GET \u2026/grid`; this is the per-session\ndetail an inspector reads, and 5.2 is its first consumer.",
         "operationId": "listAssignments",
         "parameters": [
           {

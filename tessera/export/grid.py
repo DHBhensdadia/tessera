@@ -57,6 +57,7 @@ __all__ = [
     "Week",
     "broken_by_session",
     "occupied",
+    "placements_of",
     "subjects",
     "tints",
     "week",
@@ -309,6 +310,22 @@ def tints(snapshot: Snapshot) -> Tints:
     return Tints(of_course=chosen, reused=reused)
 
 
+def placements_of(snapshot: Snapshot, subject: Subject) -> tuple[Placement, ...]:
+    """The placements on one subject's week, in session order.
+
+    Public because `GET /timetables/{id}/assignments` filters by the same question the grid
+    draws from, and answering it with a `WHERE group_id = ?` would miss what `Snapshot.leaves`
+    resolves: a lecture to an intake is on every batch's week. Two readings of *whose week is
+    this* is what this module exists to prevent.
+    """
+    return tuple(
+        sorted(
+            (one for one in snapshot.placements.values() if _belongs(snapshot, one, subject)),
+            key=lambda one: int(one.session_id),
+        )
+    )
+
+
 def week(
     snapshot: Snapshot,
     labels: Labels,
@@ -324,11 +341,7 @@ def week(
     institutions, which is the failure ADR-0012 exists to refuse. One at a time is also what
     P7 Act 7 draws.
     """
-    held = sorted(
-        (one for one in snapshot.placements.values() if _belongs(snapshot, one, subject)),
-        key=lambda one: int(one.session_id),
-    )
-    return _drawn(snapshot, labels, subject, held, broken, palette)
+    return _drawn(snapshot, labels, subject, placements_of(snapshot, subject), broken, palette)
 
 
 def weeks(

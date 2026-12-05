@@ -269,6 +269,39 @@ class TestATimetableWithAClashInIt:
         assert one in placed
         assert other in placed
 
+    def test_the_column_counts_its_clashes(
+        self, solving_client: TestClient, solved: int, project: Engine
+    ) -> None:
+        _collide(project, solved)
+
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+
+        assert sum(column["clashes"] for column in view["columns"]) == 1
+
+    def test_a_cell_names_the_rules_it_breaks(
+        self, solving_client: TestClient, solved: int, project: Engine
+    ) -> None:
+        """The console has shown these since 4.8 and the contract could not carry them, so a
+        native grid built on it would have shown less than the browser it replaces."""
+        _collide(project, solved)
+
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+        marked = [
+            cell for column in view["columns"] for cell in column["cells"] if cell["has_violation"]
+        ]
+
+        assert marked
+        assert all(cell["broken_rules"] for cell in marked)
+        # The rules on the wire are the validator's own reading of this timetable, not a
+        # summary of it: `/violations` is the second opinion and these two have to agree,
+        # because 5.8 looks an explanation up by the key.
+        report = solving_client.get(f"/api/v1/timetables/{solved}/violations").json()
+        by_session: dict[int, set[str]] = {}
+        for violation in report["hard_violations"]:
+            by_session.setdefault(violation["session_id"], set()).add(violation["rule"])
+
+        assert {cell["session_id"]: set(cell["broken_rules"]) for cell in marked} == by_session
+
     def test_the_route_still_sends_what_the_page_draws(
         self, solving_client: TestClient, solved: int, solvable: Term, project: Engine
     ) -> None:
@@ -295,3 +328,48 @@ class TestATimetableWithAClashInIt:
             )
 
         assert over_the_wire == on_the_page
+
+
+class TestWhatACellCarries:
+    def test_everything_the_console_block_shows(
+        self, solving_client: TestClient, solved: int
+    ) -> None:
+        """Clause 9 of the exit test, at the contract level: course, room, pin, instructors and
+        the rules broken. Parity with `/console/timetables/{id}` is a guard, not a memory
+        (#152)."""
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=room").json()
+        cells = [cell for column in view["columns"] for cell in column["cells"]]
+
+        assert cells
+        assert all(cell["label"] for cell in cells)
+        assert all(cell["room"]["name"] for cell in cells)
+        assert all(cell["kind"] for cell in cells)
+        assert all(cell["instructors"] for cell in cells)
+        assert all(cell["attendees"] for cell in cells)
+        assert all(cell["broken_rules"] == [] for cell in cells)
+
+    def test_a_colour_per_course_and_a_count_of_what_the_palette_could_not_do(
+        self, solving_client: TestClient, solved: int
+    ) -> None:
+        view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot=group").json()
+        cells = [cell for column in view["columns"] for cell in column["cells"]]
+
+        assert all(0 <= cell["tint_slot"] < grid.TINT_SLOTS for cell in cells)
+        # This term is small enough that the palette covers every week. `tints_reused` is a
+        # property of the term and is routinely non-zero on a real one — a week holding more
+        # than eight distinct courses cannot be eight-coloured — so what is asserted here is
+        # the per-week number, which is the one an interface shows.
+        assert view["tints_reused"] == 0
+        assert all(column["tint_repeats"] == 0 for column in view["columns"])
+
+    def test_the_same_course_is_the_same_colour_in_every_pivot(
+        self, solving_client: TestClient, solved: int
+    ) -> None:
+        seen: dict[str, set[int]] = {}
+        for pivot in ("group", "instructor", "room"):
+            view = solving_client.get(f"/api/v1/timetables/{solved}/grid?pivot={pivot}").json()
+            for column in view["columns"]:
+                for cell in column["cells"]:
+                    seen.setdefault(cell["label"], set()).add(cell["tint_slot"])
+
+        assert all(len(slots) == 1 for slots in seen.values()), seen
