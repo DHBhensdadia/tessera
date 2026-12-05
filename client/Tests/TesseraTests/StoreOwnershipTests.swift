@@ -48,6 +48,7 @@ struct StoreOwnershipTests {
         "Data/Courses/CoursesScreen.swift",
         "Data/Groups/GroupsScreen.swift",
         "Data/Teaching/OfferingsScreen.swift",
+        "Timetable/TimetableScreen.swift",
     ])
     func aScreenOwnsItsStoreInState(file: String) throws {
         // The bool is extracted rather than inlined so a failure prints the sentence and

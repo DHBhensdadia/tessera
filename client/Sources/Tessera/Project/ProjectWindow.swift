@@ -40,6 +40,12 @@ struct ProjectWindow: View {
     /// the one it was chosen for and did not have.
     @AppStorage private var storedDestination: String
     @AppStorage private var isSidebarVisible: Bool
+    /// The timetable last opened here, by id; zero for none. Its own key beside the
+    /// destination rather than a case of it: a candidate is data, and `Destination` stays a
+    /// flat enum whose stored names are pinned by a test (D9).
+    @AppStorage private var storedTimetable: Int
+    /// The week's row height, remembered per project like the destination (D10).
+    @AppStorage private var storedZoom: Double
 
     @State private var summary = ProjectSummary()
     @State private var importing: ImportRequest?
@@ -60,6 +66,15 @@ struct ProjectWindow: View {
         // the first time shows the sidebar, because an empty window with a hidden navigator
         // is disorienting to somebody who has never seen the application.
         _isSidebarVisible = AppStorage(wrappedValue: true, "sidebar:\(key)")
+        _storedTimetable = AppStorage(wrappedValue: 0, "timetable:\(key)")
+        _storedZoom = AppStorage(wrappedValue: Double(WeekGrid.Zoom.standard.rowHeight), "zoom:\(key)")
+    }
+
+    private var zoom: Binding<WeekGrid.Zoom> {
+        Binding(
+            get: { WeekGrid.Zoom(rowHeight: CGFloat(storedZoom)) },
+            set: { storedZoom = Double($0.rowHeight) }
+        )
     }
 
     private var destination: Binding<Destination> {
@@ -183,6 +198,8 @@ struct ProjectWindow: View {
                 ProjectSidebar(
                     selection: destination,
                     summary: summary,
+                    chosenTimetable: storedTimetable,
+                    chooseTimetable: { storedTimetable = $0 },
                     appearance: appearance
                 )
                 .frame(width: 232)
@@ -193,6 +210,13 @@ struct ProjectWindow: View {
         .windowGlass(appearance)
         .animation(Motion.panel.animation(appearance), value: isSidebarVisible)
         .toolbar { toolbar }
+        // The candidates belong to a term, so they are asked for whenever the term changes —
+        // including the first time, when the summary picks one. Not awaited by anything: the
+        // window is usable before they arrive (NFR-3).
+        .task(id: summary.selectedTerm?.id) {
+            guard case .running(let running) = engine.state else { return }
+            await summary.loadTimetables(from: EngineConnection(port: running.port, token: running.token))
+        }
     }
 
     /// A screen that manages a collection fills the pane itself — it has its own list,
@@ -263,6 +287,25 @@ struct ProjectWindow: View {
                 } else {
                     StartingUp(engine: engine, appearance: appearance)
                 }
+            case .timetables:
+                if case .running(let running) = engine.state,
+                   let timetable = ProjectSummary.timetable(storedTimetable, among: summary.timetables ?? []) {
+                    // Keyed on the timetable, so choosing another builds a fresh store rather
+                    // than drawing one candidate's pivot under another's name — the same
+                    // reason the term-scoped screens are keyed on the term.
+                    TimetableScreen(
+                        connection: EngineConnection(port: running.port, token: running.token),
+                        timetable: timetable,
+                        zoom: zoom,
+                        appearance: appearance
+                    )
+                    .id(timetable.id)
+                } else {
+                    ScrollView {
+                        DestinationPlaceholder(destination: .timetables, appearance: appearance)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             default:
                 ScrollView {
                     Group {
@@ -326,8 +369,10 @@ struct ProjectWindow: View {
             } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help("Hide or show the sidebar")
-            .keyboardShortcut("0", modifiers: .command)
+            .help("Hide or show the sidebar (⌃⌘S)")
+            // ⌃⌘S is the Mac's own shortcut for the sidebar. This was ⌘0 until 5.1, which is
+            // the Mac's shortcut for *actual size* — and the timetable zooms.
+            .keyboardShortcut("s", modifiers: [.control, .command])
         }
         ToolbarItem(placement: .principal) {
             TermSwitcher(summary: summary, appearance: appearance)

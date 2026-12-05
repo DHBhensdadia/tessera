@@ -109,7 +109,8 @@ enum Destination: String, CaseIterable, Identifiable, Sendable {
         case .constraints:
             ("Using the default rules", "Every term starts with a sensible set. Review them before generating.")
         case .timetables:
-            ("No timetables yet", "Generate one once the term has rooms, instructors and courses.")
+            ("No timetables yet", "A timetable appears here once one has been generated for this term. "
+                + "Generating from the application arrives in 5.3; the console can generate one today.")
         case .buildings:
             ("No buildings yet", "A room belongs to a building, so add the first one here.")
         case .features:
@@ -129,8 +130,9 @@ enum Destination: String, CaseIterable, Identifiable, Sendable {
 
     /// Which count the sidebar shows beside this item, if any.
     ///
-    /// Overview and Timetables have none: one is not a collection, and the other counts
-    /// scenarios rather than records, which is 5.x's business.
+    /// Overview and Timetables have none: one is not a collection, and the other is replaced
+    /// in the sidebar by the term's timetables themselves, each carrying its score — a better
+    /// answer to *how many* than a number (D9).
     var countsEntity: ProjectSummary.Entity? {
         switch self {
         case .rooms: .rooms

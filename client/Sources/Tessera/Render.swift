@@ -140,6 +140,31 @@ enum Render {
             let store = CourseStore(connection: connection)
             await store.load()
             return AnyView(CoursesScreen(loaded: store, appearance: appearance))
+        case .timetables:
+            // The newest candidate, as the sidebar opens on. `--pivot` and `--subject` choose
+            // whose week, so a script can photograph the one with the clash in it.
+            let candidates: [TimetableStore.Candidate]
+            do {
+                candidates = try await connection.run {
+                    try await $0.listTimetables(path: .init(term_id: term)).ok.body.json
+                }.items
+            } catch {
+                say("render: the term's timetables did not load — \(EngineFailure.unwrap(error).message)")
+                return nil
+            }
+            guard let candidate = candidates.first else {
+                say("render: the term has no timetable — solve it first")
+                return nil
+            }
+            let store = TimetableStore(connection: connection, timetable: candidate)
+            await store.load()
+            if let pivot = value(after: "--pivot").flatMap(TimetableStore.Pivot.init(rawValue:)) {
+                await store.select(pivot)
+            }
+            if let name = value(after: "--subject"), let subject = store.subjects.first(where: { $0.name == name }) {
+                store.select(subject: subject.id)
+            }
+            return AnyView(TimetableScreen(loaded: store, appearance: appearance))
         default:
             return nil
         }
@@ -160,6 +185,12 @@ enum Render {
         _ = try? await connection.run {
             try await $0.createFeature(body: .json(.init(institution_id: institution, name: "Projector")))
         }
+    }
+
+    private static func value(after flag: String) -> String? {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
     }
 
     private static func arguments() -> (String, String)? {

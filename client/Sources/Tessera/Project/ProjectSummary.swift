@@ -48,6 +48,15 @@ final class ProjectSummary {
     private(set) var counts: [Entity: Int] = [:]
     private(set) var terms: [Term] = []
     private(set) var selectedTerm: Term?
+    /// The selected term's timetables, newest first — nil until asked, like the counts.
+    ///
+    /// Loaded separately from the counts and after them: the window is usable without the
+    /// candidates, and NFR-3's clock stops at the first usable window, so making it wait for
+    /// one more request would charge launch for something the sidebar can draw a moment
+    /// later.
+    private(set) var timetables: [Timetable]?
+
+    typealias Timetable = Components.Schemas.TimetableRead
 
     /// The generated model, named locally so the views do not each spell out where it
     /// comes from. One `typealias` rather than a wrapper struct: a hand-written mirror of
@@ -117,6 +126,30 @@ final class ProjectSummary {
     }
 
     func select(_ term: Term) {
+        guard term.id != selectedTerm?.id else { return }
         selectedTerm = term
+        // Autumn's candidates under Spring's heading would be worse than a moment of none.
+        timetables = nil
+    }
+
+    /// Ask for the selected term's timetables. A failure leaves them nil, which the sidebar
+    /// draws as the plain Timetables row rather than as *no timetables*.
+    func loadTimetables(from connection: EngineConnection) async {
+        guard let term = selectedTerm?.id else { return }
+        let found = try? await connection.run {
+            try await $0.listTimetables(path: .init(term_id: term)).ok.body.json.items
+        }
+        // The term may have changed while the request was out.
+        guard term == selectedTerm?.id else { return }
+        timetables = found
+    }
+
+    /// Which timetable a stored choice means: that one while it exists, else the newest.
+    ///
+    /// The choice is stored per project and outlives candidates — a timetable can be deleted,
+    /// or the choice can belong to another term. Falling back to the newest is what a person
+    /// who has just generated one expects to see, and it is what the route sorts first.
+    nonisolated static func timetable(_ chosen: Int?, among candidates: [Timetable]) -> Timetable? {
+        candidates.first { $0.id == chosen } ?? candidates.first
     }
 }
