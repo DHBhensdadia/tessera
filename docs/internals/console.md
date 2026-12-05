@@ -251,6 +251,12 @@ over the stored placements. Reporting the stored one would make the two indistin
 agreement between two independent readings is the whole reason the validator was written
 separately from the solver.
 
+**The penalty is not yet held to the same rule.** The page prints the stored
+`Timetable.penalty` above the validator's breakdown by rule, so once a timetable has changed
+since its solve, the rows no longer add up to the total above them. The native header (5.1)
+leads with the validator's penalty and shows the stored one beside it; this page should do
+the same. It is a known gap, left for its own change rather than fixed in 5.1.
+
 ## The pages that do something interesting
 
 **The availability grid** turns a week of integers back into days and clock times using

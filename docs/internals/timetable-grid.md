@@ -2,9 +2,10 @@
 
 How one subject's week is drawn natively: a group's, an instructor's or a room's. The data
 comes from `GET /timetables/{id}/grid`, built by the same projection the browser console
-draws ([console](console.md)). This document covers the component that draws it and the
-colours it uses. The component lives in the design system and knows nothing about the
-engine.
+draws ([console](console.md)). This document covers the component that draws it, the colours
+it uses, and the screen around it. The component lives in the design system and knows
+nothing about the engine; the screen lives in the application and knows nothing about
+drawing.
 
 ## What is on screen, and what is not
 
@@ -111,7 +112,8 @@ is for, and the inspector (5.2) shows everything regardless.
   Never colour alone (WCAG 1.4.1).
 - **Dimmed** by a filter: a neutral fill and tertiary text, still in place. A timetable that
   hid a session would show free time that is not free. Dimming never quiets a violation:
-  the outline and glyph stay.
+  the outline and glyph stay. VoiceOver adds *does not match the filter*, because what the
+  eye is told the ear is told too.
 
 ## Zoom
 
@@ -120,6 +122,18 @@ Zoom changes row height only, in seven steps from 18 to 56 pt. Discrete, because
 value remembered from an older step list still lands somewhere real. A pinch accumulates and
 moves a whole step at a time. Column width follows the pane, so there is no horizontal
 scroll and the clock column never leaves the screen.
+
+**Zoom keeps your place.** From the keyboard, the row at the top of the view stays at the top;
+from a pinch, the row under the pointer stays under the pointer. Zooming that scrolls you
+somewhere else is the usual way this is got wrong. `ZoomAnchor` is the arithmetic, kept pure:
+a slot and a depth in, a scroll offset out, clamped to what the scroll view can actually
+reach. `WeekGrid` tracks where its content sits with `onGeometryChange` into a plain
+reference rather than `@State`, so scrolling does not re-evaluate the body, and on a zoom
+change it asks `ScrollViewProxy.scrollTo` for the unit point that puts the anchor back.
+
+`aKeyboardZoomKeepsTheTopRow` proves it in a real `NSWindow`: scrolled to 168 pt at 56 pt
+rows, zoomed to 32 pt, the clip view must read 96. The two wrong answers are easy to name:
+116 if the header is forgotten, 0 if nothing anchors at all.
 
 ## Course colour
 
@@ -162,6 +176,168 @@ Nothing depends on telling two tints apart, though. A week can hold thirteen cou
 only eight colours exist. Every block carries its code in text, so a repeated colour costs a
 glance and loses nothing.
 
+## The screen
+
+`TimetableScreen` is the pane for the sidebar's *Timetables* destination: a header that says
+how good the timetable is, then one subject's week. It is not an `EntityWorkspace`. The grid
+is the widest thing in the application, and the candidates a list would hold are in the
+sidebar with their scores, where P7 puts them.
+
+### Which timetable
+
+The sidebar's Timetables section lists the term's candidates, newest first, each with its
+penalty and a warning when sessions are unplaced. The chosen one is remembered per project in
+`@AppStorage("timetable:<path>")` beside the destination, which stays a plain enum. A stored
+choice that no longer exists, because it was deleted or belongs to another term, falls back to
+the newest. The screen is keyed on the timetable's id, so choosing another rebuilds the
+store rather than showing one timetable's week under another's name.
+
+### One request per pivot, none per subject
+
+`TimetableStore` asks for a whole pivot at once: every group, every instructor, or every
+room. Choosing a subject then reads a column already in memory. Opening costs four requests,
+sent together: the term, its time grid, the validator's report, and the first pivot. A pivot
+costs one. `StubEngine`, a `URLProtocol` behind the real generated client, counts them,
+because a count can fail at this size where a duration cannot.
+
+What that costs, measured through the running engine:
+
+| | subjects | payload | round trip, median of 5 |
+|---|---|---|---|
+| department (504 sessions) — group pivot | 56 | 325 KiB | 67 ms |
+| department — instructor / room | 95 / 40 | 145 / 140 KiB | 68 / 66 ms |
+| ceiling (5,040 sessions) — group pivot | 560 | 3.3 MiB | 879 ms |
+| ceiling — instructor / room | 1,000 / 500 | 1.5 / 1.4 MiB | 864 / 808 ms |
+
+At the ceiling almost all of that is the engine, which loads the term and runs the validator
+to answer. The screen spends about 20–50 ms more decoding and laying it out. **Changing pivot
+keeps the old grid on screen until the new one arrives.** A grid that emptied itself for most
+of a second would read as a timetable that lost its contents. A pivot that fails leaves the
+old grid in place, with a notice saying why.
+
+Everything derived from the whole pivot is computed once when it arrives, not on every read:
+the subject list, and the check described below. At the ceiling, reading them as computed
+properties made two frames in six hundred late while cycling subjects, and computing them
+once made it none. The week's blocks are rebuilt whenever the subject is *set*, not only
+when its id changes, because group 12 and room 12 are different subjects.
+
+### Which subject it opens on
+
+The one last chosen in that pivot, if it still exists. Otherwise **the first with teaching
+in it**, not the first by name, which opens on an empty week whenever the solver left
+whatever sorts first unused. Each pivot remembers its own subject, so going from groups to
+rooms and back returns to the group you were reading.
+
+### What a block says
+
+A block carries its course code, then as many details as fit. **The details leave out whose
+week this is.** Every block on LH-101's week saying *LH-101* would spend a line on nothing.
+The order is what the pivot is read to answer, because a short block drops lines from the end:
+
+| pivot | details, in order |
+|---|---|
+| group | room, kind, instructors, other attendees |
+| instructor | room, attendees, kind, other instructors |
+| room | attendees, instructors, kind |
+
+At the standard zoom a one-slot block has room for a single line, so it **folds its first
+detail into the title**: `CS101 · LH-101` on a group's week. That was the decision part 2 left
+for a department-sized term, and on one it was plainly right: without the fold, the default
+zoom told you nothing but course codes.
+
+Broken rules are named in words that say what is wrong: *room double-booked*, not the console's
+*room not double booked*. The pivot's own double booking comes first, whatever order the
+engine listed the rules in, so on LH-110's week a block that breaks three rules leads with the
+one it is on that week for. Any rule without a phrase, such as soft kinds or one added later,
+falls back to its key in sentence case, so it is shown rather than dropped.
+
+### The header
+
+Everything the console's timetable page shows, as #152 requires:
+
+- **Penalty**, as the validator reads it now, with the solver's stored figure beside it
+  (*"412 when solved"*) when the two differ. The breakdown underneath is the validator's, so
+  the number above it has to be too, or the rows do not add up to the total. The console has
+  exactly that mismatch, noted in [the console](console.md).
+- **Placed**, and **unplaced** in the critical colour when there are any. A term with sessions
+  that have nowhere to be does not get to look complete.
+- **Hard violations**: the validator's count, from `/violations`, not the solver's claim.
+- **Score breakdown**, by rule, highest cost first, behind a toggle.
+- The **pivot** and the **subject picker**: searchable, defaulting to subjects with teaching
+  in them, each row with its block count. Reachable with ⌘L, because the ceiling has 1,000
+  instructors.
+- **Filters**: conflicts only, pinned only, and one course. Each **dims** what it does not
+  match and hides nothing, and the header says how many blocks are dimmed. A filter that hid
+  a session would show free time that is not free.
+- **Zoom**: ⌘−, ⌘0 (which shows the current percentage) and ⌘=. The sidebar toggle moved from
+  ⌘0 to ⌃⌘S to make room, because ⌘0 means *actual size* in every zooming application on the Mac.
+
+The header uses plain-button controls rather than `Picker` and `Menu`, because `ImageRenderer`
+draws system controls as placeholders, and `--render` is how the screen is checked from a
+script.
+
+### Two things that would otherwise be invisible
+
+A notice appears above the week if either is ever true:
+
+- **A violation the validator reports that no block is drawn as breaking.** It should be
+  impossible, because the grid route asks the same validator. The check exists because
+  clause 4 of the exit test is a promise about what a person can *see*, and the cheapest
+  way to keep that promise honest is to check it where it is shown.
+- **A session starting outside the teaching week.** `WeekLayout.outside` reports such sessions
+  rather than dropping them, and the screen names them.
+
+### Selection
+
+Selection is drawn here; what it opens is 5.2's. Click a block, or move with the arrow keys in
+reading order; Escape clears. A selection belongs to the week it was made in, so changing
+subject or pivot clears it. Otherwise it would select a session that is not on screen, or a
+different session with the same id.
+
+### `--render timetables` and `--frames`
+
+`--render timetables [--pivot room] [--subject <id>]` draws the screen offscreen, with the
+breakdown open and the week drawn whole, because `ImageRenderer` draws a `ScrollView` as
+nothing.
+
+`--frames [scroll,zoom,select,subject | all]` measures the real window. It resizes the window to
+1280×800, attaches `NSView.displayLink(target:selector:)`, drives each verb one change per
+frame for 600 frames (after discarding the first ten), and prints fps, p50, p99, the worst
+interval, and the share of intervals later than 1.5× the shortest. It then times the three
+pivots end to end and quits. The display link does not fire while the display is asleep or the
+screen is locked; a run under those conditions prints its header and nothing else.
+
+```
+TESSERA_ENGINE=… .build/release/Tessera --capture --open term.tessera --screen timetables --frames all
+```
+
+Measured on a 60 Hz display, release build:
+
+| term | scroll | zoom | select | subject | pivots |
+|---|---|---|---|---|---|
+| department, 504 sessions, 56 groups | 60.0 fps, 0 late | 60.0, 0 | 60.0, 0 | 60.0, 0 | 80–140 ms |
+| ceiling, 5,040 sessions, 560 groups | 60.0 fps, 0 late | 60.0, 0 | 60.0, 0 | 60.0, 0 | 780–900 ms |
+
+**120 fps is not observable on this hardware.** NFR-5's target needs a ProMotion display, and
+the measurement there is the same one command.
+
+### The engine's timestamps were not RFC 3339
+
+The first native call that returned a timetable failed to decode. The engine sent
+`created_at` as `2026-12-05T13:06:29.165231`, which has no offset and has fractional seconds.
+OpenAPI's `date-time` is RFC 3339, whose offset is mandatory, and the generated client
+implements it. The defect had been there since 1.4. It went unnoticed because the console
+renders Python objects rather than wire JSON, and no Swift code had asked for a timetable
+before.
+
+The fix is in the engine: `Timestamp` in `tessera/api/schemas/common.py` sends every
+timestamp in UTC, in whole seconds, with a `Z`. `tests/api/test_timestamps.py` checks it,
+including through the real route, and fails if a `date-time` field is added to the contract
+without being covered. The client half: a `DecodingError` used to surface as *"The engine
+stopped responding"*, sending anyone debugging it after a process that was fine. It is now
+`EngineFailure.unreadable`, which says the answer could not be read and that the fault is
+Tessera's.
+
 ## What the tests prove, and what they do not
 
 | Proved | Not proved |
@@ -172,6 +348,11 @@ glance and loses nothing.
 | Selection and hover do not re-evaluate the blocks | VoiceOver's actual reading — the label is tested, the announcement is not |
 | Every promised text clears 4.5:1 on every fill, in every colour-relevant appearance | |
 | Every pair of edges clears the separation thresholds under three kinds of vision | |
+| A keyboard zoom keeps the top row, in a real scroll view | That a pinch feels anchored — the arithmetic is tested, the gesture is not |
+| Opening costs four requests, a pivot one, a subject none | |
+| The screen opens on a subject with teaching, and each pivot remembers its own | |
+| Filters dim and never remove; a failed pivot keeps the old grid | |
+| VoiceOver is offered one element per block, labelled, and no block twice | How VoiceOver's speech sounds — the tree is tested, the voice is not |
 
 The second column is judged by looking. `swift run --package-path client Gallery --entry
 timetable` shows the specimen week live: click, hover, arrow keys, pinch, zoom buttons.
@@ -191,6 +372,13 @@ timetable` shows the specimen week live: click, hover, arrow keys, pinch, zoom b
 | `client/Sources/DesignSystem/Tokens/Palette.swift` | the sixteen course colours per scheme, and how they were found |
 | `client/Tests/DesignSystemTests/WeekGridTests.swift` | layout, zoom, and isolation |
 | `client/Tests/DesignSystemTests/CourseTintTests.swift` | contrast, separation, and the reference values behind them |
+| `client/Sources/DesignSystem/Components/ZoomAnchor.swift` | where a zoom puts the scroll position |
+| `client/Sources/Tessera/Timetable/TimetableStore.swift` | the pivot, the subject, the filters, and wire to `WeekBlock` |
+| `client/Sources/Tessera/Timetable/TimetableScreen.swift` | the pane, its notices, and selection |
+| `client/Sources/Tessera/Timetable/GridHeader.swift` | figures, breakdown, pivot, subject picker, filters, zoom |
+| `client/Sources/Tessera/Frames.swift` | `--frames` |
+| `client/Tests/TesseraTests/TimetableStoreTests.swift` | requests counted, opening subject, details, filters, the wire's timestamps |
+| `tests/api/test_timestamps.py` | every timestamp on the wire is RFC 3339 |
 
 ## See also
 
