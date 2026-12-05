@@ -196,6 +196,44 @@ across two rows instead of twice. `GET /timetables/{id}/grid` reads the same fun
 because that package is forbidden SQLAlchemy and Starlette, so it is the only one of the three
 places the export can reach (#311).
 
+**A cell holds a list, and that is a correction.** Until 5.1 it held one block, keyed by start
+slot, so the second of two placements at one time replaced the first: a group with two lectures
+at 09:00 drew one block while the figure row above it said two hard violations. The guard over
+it was named `test_a_clash_marks_both_sides` and asserted `all(block.is_broken)` over a single
+block — a guard that could only ever see one side of what it was named for.
+
+`span` and `covered` are therefore **table geometry**, not facts about the timetable. A block
+spans only rows that nothing else starts in, because an HTML cell cannot be both spanned
+through and started in; a contested cell takes one row and draws both blocks, separated by a
+rule. Every block still carries its own `duration_slots`, so a renderer that positions instead
+of spanning — the native grid does — can draw the overlap properly. The second half of the same
+defect was that the route read blocks out of cells without consulting `covered` while this page
+skipped covered cells outright, so a session starting inside another's span went over the wire
+and was never drawn. Truncating the span is what makes a covered cell one with nothing in it,
+and the two readings then agree by construction rather than by both remembering a rule.
+
+**A colour per course, assigned where it is read.** Two courses collide visibly only when they
+appear in one subject's week, so that is the graph: an edge between courses sharing a week, and
+a greedy eight-colouring of it in ascending course id. Courses that never share a week share a
+colour and nobody can tell, which is what makes eight enough for a catalogue of sixty. A hash
+of the course id would collide at exactly the scale that matters — five to eight courses in one
+group's week repeat with probability 0.79 to 0.99 — and assigning per rendered week would give
+one course three colours across the three pivots.
+
+It runs in the projection rather than in a renderer for the reason the module exists: three
+consumers would otherwise each decide. Eight colours cannot separate a week holding more than
+eight distinct courses, and a generated department holds thirteen, so `Tints.reused` is
+routinely non-zero and means little; `Week.tint_repeats` is the number worth showing, because
+it is about the week in front of the reader. Nothing is ever distinguished by colour alone —
+every block carries its course code, a pin as a glyph and a violation in words — so a repeat
+costs a glance rather than a fact.
+
+**Every subject in one pass.** `week` asks each placement whether it belongs to one subject,
+which is right for one week and quadratic for all of them. `weeks` inverts the loop and asks
+each placement which subjects it belongs to: `dept(5000,500)` by group went from **1,087 ms to
+54 ms**, by instructor from 1,546 to 122, by room from 293 to 53. Both go through the same
+`_subject_ids`, which is what makes the fast one safe.
+
 **One subject at a time, and that is a measurement.** A page draws cells, most of them empty,
 so its size follows the grid and the number of subjects rather than the number of placements:
 every room of a 500-room institution in one page is 1.7 MiB of HTML. Fine at department scale,
