@@ -121,7 +121,7 @@ jobs:
         run: swift build --package-path client
 
       - name: swift test
-        run: swift test --package-path client
+        run: ./scripts/swift-test.sh
 
   # ---------------------------------------------------------------------------------
   # Does this change touch the thing people download?
