@@ -89,6 +89,37 @@ reads as a rule that simply does not work.
 Instructors, groups, rooms and courses are *not* term-scoped, by design — outliving a term
 is what makes them reusable across one.
 
+### A deleted thing takes its rule targets with it
+
+With no foreign key, nothing used to happen to a rule when what it named was deleted. SQLite
+made that worse: without `AUTOINCREMENT` it gives the largest deleted id to the next row, so a
+rule about sessions 2 and 3 came to be about two *different* sessions after a component was
+rebuilt. Two things prevent it now:
+
+- **`session` ids are never reused** (`sqlite_autoincrement`).
+- **A trigger per target table** removes a row's targets when the row is deleted. A trigger
+  rather than repository code, because sessions are also deleted by cascade, and a cascade
+  runs no Python.
+
+A rule whose *only* targets are deleted is deleted with them. Keeping it would be worse than
+losing it: a rule narrowed to one instructor, left with no targets, means **everyone**.
+
+A rule *between* sessions left naming just one is kept, because deleting somebody's rule as a
+side effect of editing a pattern is data loss. It can never fire, so `Constraint.inert` says
+so in words: *names 1 session; needs at least 2*.
+
+## What a violation is about
+
+`Violation.session_id` is where a violation is **filed**: one session, because a list needs
+somewhere to put it. `Violation.involved` is every session it is **about**. The two differ for
+any rule about a day. Batch B's two idle hours are filed against the first lecture, and the
+lab on the far side of the gap is just as involved.
+
+What one block *costs* is neither. It is the **marginal**: the timetable's penalty, minus its
+penalty without that block (`export/inspection.py`). It can be negative. Taking a block out of
+the middle of a day can open a longer gap than it closes, and then the block is saving more
+than it is charged.
+
 ## `target_ids` survives as a derived property
 
 The 1.4 contract froze `target_ids: list[int]`, from when a constraint could name sessions

@@ -112,6 +112,45 @@ Nothing in the API creates one. But a project file someone has edited by hand ca
 contain one, and quietly deleting a row this module did not create is the worst available
 answer. They are skipped entirely: never matched, never removed.
 
+### Editing one session that is already placed
+
+`PATCH /sessions/{id}` edits a session's **shape**: kind, duration, instructors, required
+features and their counts, and week pattern. A session is term data, so an edit reaches every
+timetable that places it, and what happens depends on what those timetables are.
+
+| Every timetable placing it is | The edit is |
+|---|---|
+| a draft, or there are none | made, and reported: which drafts it reached, and the hard violations it **added** to each |
+| published or archived, even one of them | refused with a 409 naming it. A timetable people have been given does not change underneath them |
+
+`?dry_run=true` makes the same edit inside a savepoint, judges it, and rolls it back. The
+preview and the edit are one code path, so the preview cannot promise something else. A
+violation counts as added only if it is new: a clash that was already there is not news, and
+neither is a run of five hours that became four (`domain/validation/change.py`).
+
+**Who attends is identity, not shape**, and cannot be edited. It looks like ordinary data.
+But expansion finds a session by `(template, attendees, occurrence)`, so a lab edited from
+batch A1 to batch A2 is mistaken for A2's own lab. Measured: the next expansion deleted the
+real A2 lab, generated a new one for A1, and reported success. Change the pattern instead.
+
+`SESSION_IDENTITY` and `SESSION_SHAPE` in `domain/entities.py` are the two lists. A test
+fails if a field is added to `Session` and to neither.
+
+### Moving a placed session
+
+`PATCH /assignments/{id}` changes a time, a room or a pin, in a draft. Every write to a
+placement goes through `repository/placements.py`.
+
+A move is **refused** where an edit is merely reported, and the difference is deliberate. An
+edit records that the world changed: the instructor really did leave. A move is a choice made
+inside the timetable, and the timetable may decline it. The 409 carries the validator's own
+violations, so a client repeats the engine's sentence and never decides legality itself.
+
+A saved move is judged against the **whole** timetable, which is more than a drag asks.
+`validate_move` leaves out hard rules narrowed to a person or a group, because checking a
+whole day for every cell under a pointer would cost the speed a drag depends on. A write is
+made once and can afford it.
+
 ## The pattern behind every refusal
 
 Almost every delete in this subsystem refuses rather than cascades, and the reason is
@@ -164,7 +203,8 @@ than trusting them to.
 |---|---|
 | [`repository/teaching.py`](../../tessera/repository/teaching.py) | the course catalogue |
 | [`repository/calendar.py`](../../tessera/repository/calendar.py) | time grids, terms, offerings |
-| [`repository/sessions.py`](../../tessera/repository/sessions.py) | templates and sessions |
+| [`repository/sessions.py`](../../tessera/repository/sessions.py) | templates and sessions, and editing one |
+| [`repository/placements.py`](../../tessera/repository/placements.py) | moving and pinning a placed session |
 | [`repository/expansion.py`](../../tessera/repository/expansion.py) | the reconciliation loop |
 | [`api/routers/teaching.py`](../../tessera/api/routers/teaching.py) | the HTTP surface |
 

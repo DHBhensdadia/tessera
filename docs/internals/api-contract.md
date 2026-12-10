@@ -62,6 +62,9 @@ actually raises are plural and located: a spreadsheet fails on row 14 *and* row 
 different reasons, and an infeasible term fails because three specific constraints
 cannot coexist. FastAPI's default `{"detail": "some string"}` cannot express either.
 
+A refused move is the second extension: `type` ends in `illegal-move`, and `violations` carries
+the validator's own, in the same shape `GET …/violations` sends them.
+
 Unexpected exceptions return a generic message; the detail goes to the log, since an
 unhandled exception can carry file paths or query fragments.
 
