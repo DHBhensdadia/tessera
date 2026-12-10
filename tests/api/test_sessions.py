@@ -265,7 +265,8 @@ class TestSessions:
         response = client.patch(f"/api/v1/sessions/{created}", json={"duration_slots": 4})
 
         assert response.status_code == 200
-        assert response.json()["duration_slots"] == 4
+        assert response.json()["session"]["duration_slots"] == 4
+        assert response.json()["committed"] is True
 
     def test_lengthening_beyond_the_day_is_a_409(
         self, client: TestClient, engine: Engine, campus: dict[str, int]

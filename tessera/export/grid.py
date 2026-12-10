@@ -39,7 +39,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from tessera.domain.ids import SessionId
-from tessera.domain.validation import Placement, Snapshot, validate
+from tessera.domain.validation import Placement, Report, Snapshot, validate
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -386,7 +386,9 @@ def occupied(snapshot: Snapshot, by: Pivot) -> set[int]:
     return found
 
 
-def broken_by_session(snapshot: Snapshot) -> dict[SessionId, tuple[str, ...]]:
+def broken_by_session(
+    snapshot: Snapshot, report: Report | None = None
+) -> dict[SessionId, tuple[str, ...]]:
     """Which hard rules each placement breaks, so a cell can be marked.
 
     Empty for anything a solve produced — that is what makes a solved timetable valid. A
@@ -397,7 +399,10 @@ def broken_by_session(snapshot: Snapshot) -> dict[SessionId, tuple[str, ...]]:
     validator's report is a second chance to disagree about what counts as broken.
     """
     found: dict[SessionId, tuple[str, ...]] = {}
-    for violation in validate(snapshot).hard:
+    # `report` is the caller's own validation of this snapshot, when it has one: the grid
+    # route returns it too (5.2 D9), and running the validator twice to draw one screen is
+    # the cost that change exists to remove.
+    for violation in (report if report is not None else validate(snapshot)).hard:
         found[violation.session_id] = (*found.get(violation.session_id, ()), violation.rule)
     return found
 

@@ -95,6 +95,12 @@ class ConstraintRead(Wire):
     params: dict[str, int] = Field(default_factory=dict)
     enabled: bool
     summary: str = Field(description="The rule as a sentence, for display.")
+    inert: str | None = Field(
+        default=None,
+        description="Why this rule can never fire — 'names 1 session; needs at least 2' — or "
+        "null. A rule between sessions keeps its remaining targets when one of them is "
+        "deleted rather than being deleted with it, and must then say that it does nothing.",
+    )
 
 
 # -- the catalogue ------------------------------------------------------------------

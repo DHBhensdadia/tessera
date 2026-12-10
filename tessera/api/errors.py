@@ -31,8 +31,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from tessera.api.schemas.timetables import Violation
 from tessera.repository.errors import (
     ConflictError,
+    IllegalMoveError,
     InvalidReferenceError,
     NotFoundError,
     RuleViolationError,
@@ -64,6 +66,17 @@ class Problem(BaseModel):
     detail: str = Field(default="", description="Explanation of this occurrence.")
     instance: str = Field(default="", description="Path that produced it.")
     errors: list[ErrorDetail] = Field(default_factory=list)
+
+
+class MoveRefused(Problem):
+    """A 409 for a move the validator refuses, carrying what the validator said.
+
+    An RFC 9457 extension member rather than a list of `errors`, because these are not about
+    the request body: they are the validator's violations, in the shape every other route
+    sends them, so a client shows the same sentence for a refused move as for a red cell.
+    """
+
+    violations: list[Violation] = Field(default_factory=list)
 
 
 class ProblemError(Exception):
@@ -179,6 +192,21 @@ def register_error_handlers(app: FastAPI) -> None:
             )
         )
 
+    @app.exception_handler(IllegalMoveError)
+    async def _handle_illegal_move(request: Request, exc: IllegalMoveError) -> JSONResponse:
+        """Registered beside `ConflictError`, and found first: Starlette looks a handler up by
+        the exception's class before its bases."""
+        return problem_response(
+            MoveRefused(
+                type=f"{ERROR_BASE}/illegal-move",
+                title="Move refused",
+                status=status.HTTP_409_CONFLICT,
+                detail=exc.message,
+                instance=request.url.path,
+                violations=[Violation.of(v) for v in exc.violations],
+            )
+        )
+
     @app.exception_handler(ConflictError)
     async def _handle_conflict(request: Request, exc: ConflictError) -> JSONResponse:
         return problem_response(
@@ -269,6 +297,13 @@ def register_error_handlers(app: FastAPI) -> None:
                 instance=request.url.path,
             )
         )
+
+
+def move_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """As `problem_responses`, with the 409 documented as `MoveRefused`."""
+    found = problem_responses(*codes)
+    found[409] = {**found[409], "model": MoveRefused, "description": "Move refused, or not a draft"}
+    return found
 
 
 def problem_responses(*codes: int) -> dict[int | str, dict[str, Any]]:

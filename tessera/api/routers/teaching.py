@@ -11,17 +11,22 @@ route's absence — if you are here to add it, read Decision #51 first.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, status
+from collections.abc import Mapping
+
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.api.deps import Db
 from tessera.api.errors import problem_responses
 from tessera.api.schemas import (
+    EditConsequence,
+    FeatureCount,
     OfferingCreate,
     OfferingRead,
     Page,
     Reference,
+    SessionEditReport,
     SessionRead,
     SessionTemplateCreate,
     SessionTemplateRead,
@@ -34,8 +39,10 @@ from tessera.api.schemas import (
     TermUpdate,
     TimeGridCreate,
     TimeGridRead,
+    Violation,
 )
 from tessera.domain import entities as d
+from tessera.domain.ids import FeatureId
 from tessera.domain.time_grid import TimeGrid
 from tessera.repository import calendar as repo
 from tessera.repository import duplication, expansion
@@ -95,7 +102,7 @@ def _offering_read(session: DbSession, offering: d.Offering) -> OfferingRead:
     )
 
 
-def _refs(session: DbSession, model: type[m.Base], ids: frozenset[int]) -> list[Reference]:
+def refs(session: DbSession, model: type[m.Base], ids: frozenset[int]) -> list[Reference]:
     """Ids expanded into id-and-name pairs, so a list renders in one request.
 
     A session carries three of these. Returning bare ids would make drawing one week
@@ -103,7 +110,7 @@ def _refs(session: DbSession, model: type[m.Base], ids: frozenset[int]) -> list[
     """
     if not ids:
         return []
-    rows = session.scalars(select(model).where(model.id.in_(list(ids)))).all()
+    rows = session.scalars(select(model).where(model.id.in_(list(ids))).order_by(model.id)).all()
     return [Reference(id=row.id, name=getattr(row, "name", "")) for row in rows]
 
 
@@ -127,14 +134,14 @@ def _template_read(session: DbSession, template: d.SessionTemplate) -> SessionTe
         duration_slots=template.duration_slots,
         per_week=template.per_week,
         split_per_attendee=template.split_per_attendee,
-        attendees=_refs(session, m.StudentGroup, template.attendee_ids),
-        instructors=_refs(session, m.Instructor, template.instructor_ids),
-        required_features=_refs(session, m.Feature, template.required_features),
+        attendees=refs(session, m.StudentGroup, template.attendee_ids),
+        instructors=refs(session, m.Instructor, template.instructor_ids),
+        required_features=refs(session, m.Feature, template.required_features),
         session_count=sessions_repo.template_session_count(session, template.id),
     )
 
 
-def _session_read(session: DbSession, block: d.Session) -> SessionRead:
+def session_read(session: DbSession, block: d.Session) -> SessionRead:
     """``session_count`` on a template is what it *has* generated; ``headcount`` here is
     what the session must seat, resolved through the group hierarchy so overlapping
     attendees are not counted twice."""
@@ -142,15 +149,23 @@ def _session_read(session: DbSession, block: d.Session) -> SessionRead:
     return SessionRead(
         id=block.id,
         offering_id=block.offering_id,
+        template_id=block.template_id,
         course=_course_of(session, block.offering_id),
         kind=block.kind,
         duration_slots=block.duration_slots,
         occurrence=block.occurrence,
-        attendees=_refs(session, m.StudentGroup, block.attendee_ids),
-        instructors=_refs(session, m.Instructor, block.instructor_ids),
-        required_features=_refs(session, m.Feature, block.required_features),
+        attendees=refs(session, m.StudentGroup, block.attendee_ids),
+        instructors=refs(session, m.Instructor, block.instructor_ids),
+        required_features=refs(session, m.Feature, block.required_features),
+        required_counts=feature_counts(block.required_counts),
+        week_pattern=block.week_pattern,
         headcount=sessions_repo.headcount_of(session, sorted(block.attendee_ids)),
     )
+
+
+def feature_counts(counts: Mapping[FeatureId, int]) -> list[FeatureCount]:
+    """Counts as the wire lists them, in feature order so a response is stable."""
+    return [FeatureCount(feature_id=int(f), count=n) for f, n in sorted(counts.items())]
 
 
 # -- time grids ----------------------------------------------------------------
@@ -399,7 +414,7 @@ def expand_offering(offering_id: int, db: Db) -> Page[SessionRead]:
 
     Refused, in full, when it would remove a session somebody has placed.
     """
-    return _page([_session_read(db, s) for s in expansion.expand(db, offering_id)])
+    return _page([session_read(db, s) for s in expansion.expand(db, offering_id)])
 
 
 # -- sessions ------------------------------------------------------------------
@@ -422,19 +437,45 @@ def list_sessions(
         group_id=group_id,
         instructor_id=instructor_id,
     )
-    return _page([_session_read(db, s) for s in found])
+    return _page([session_read(db, s) for s in found])
 
 
 @router.get("/sessions/{session_id}", response_model=SessionRead, responses=ERRORS)
 def get_session(session_id: int, db: Db) -> SessionRead:
-    return _session_read(db, sessions_repo.get_session(db, session_id))
+    return session_read(db, sessions_repo.get_session(db, session_id))
 
 
-@router.patch("/sessions/{session_id}", response_model=SessionRead, responses=ERRORS)
-def update_session(session_id: int, payload: SessionUpdate, db: Db) -> SessionRead:
-    """Lets one session diverge from its template. Refused while it is scheduled, since
-    every editable field here changes whether an existing placement is still legal."""
-    updated = sessions_repo.update_session(
-        db, session_id, changes=payload.model_dump(exclude_unset=True)
+@router.patch("/sessions/{session_id}", response_model=SessionEditReport, responses=ERRORS)
+def update_session(
+    session_id: int,
+    payload: SessionUpdate,
+    db: Db,
+    dry_run: bool = Query(
+        default=False,
+        description="Make the edit, judge every draft that places the session, and roll it "
+        "back. The preview and the edit are one code path.",
+    ),
+) -> SessionEditReport:
+    """Let one session diverge from its pattern, in every draft that places it (5.2 D1).
+
+    Refused with a 409 when a published or archived timetable places the session: a
+    timetable people have been given does not change underneath them. In drafts the edit is
+    allowed, and the report names, per draft, the hard violations it adds. Who attends is
+    never editable here — it is the session's identity, and the pattern's to change.
+    """
+    changes = payload.model_dump(exclude_unset=True)
+    if payload.required_counts is not None:
+        changes["required_counts"] = {c.feature_id: c.count for c in payload.required_counts}
+    edit = sessions_repo.update_session(db, session_id, changes=changes, dry_run=dry_run)
+    return SessionEditReport(
+        session=session_read(db, edit.session),
+        consequences=[
+            EditConsequence(
+                timetable=Reference(id=int(c.timetable_id), name=c.timetable_name),
+                added=[Violation.of(v) for v in c.added],
+            )
+            for c in edit.consequences
+        ],
+        committed=edit.committed,
+        breaks_anything=edit.breaks_anything,
     )
-    return _session_read(db, updated)

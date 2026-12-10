@@ -1,6 +1,32 @@
 {
   "components": {
     "schemas": {
+      "AppliedConstraint": {
+        "description": "A rule that applies to this session, and why.",
+        "properties": {
+          "because": {
+            "$ref": "#/components/schemas/Because",
+            "description": "'named' \u2014 the rule names this session, and is edited in the panel; 'course', 'instructor', 'group' or 'room' \u2014 narrowed to something this session involves; 'term' \u2014 applies to everyone."
+          },
+          "constraint": {
+            "$ref": "#/components/schemas/ConstraintRead"
+          },
+          "through": {
+            "description": "Which course, instructors, groups or room the rule reaches this session through. Empty for 'named' and 'term'.",
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "title": "Through",
+            "type": "array"
+          }
+        },
+        "required": [
+          "constraint",
+          "because"
+        ],
+        "title": "AppliedConstraint",
+        "type": "object"
+      },
       "AssignmentCreate": {
         "properties": {
           "is_pinned": {
@@ -148,6 +174,19 @@
         },
         "title": "AssignmentUpdate",
         "type": "object"
+      },
+      "Because": {
+        "description": "How a rule comes to apply to a session \u2014 the panel's grouping (5.2 D8).\n\nIn this order, which is also how close the rule is to the block: a rule naming it is the\nperson's own and is edited in the panel; one narrowed to something it involves is a rule\nabout that thing; a term-wide one is about everyone.",
+        "enum": [
+          "named",
+          "course",
+          "instructor",
+          "group",
+          "room",
+          "term"
+        ],
+        "title": "Because",
+        "type": "string"
       },
       "Body_importItc": {
         "properties": {
@@ -601,6 +640,14 @@
             "title": "Id",
             "type": "integer"
           },
+          "inert": {
+            "description": "Why this rule can never fire \u2014 'names 1 session; needs at least 2' \u2014 or null. A rule between sessions keeps its remaining targets when one of them is deleted rather than being deleted with it, and must then say that it does nothing.",
+            "title": "Inert",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "is_hard": {
             "title": "Is Hard",
             "type": "boolean"
@@ -926,6 +973,27 @@
         "title": "DepartmentUpdate",
         "type": "object"
       },
+      "EditConsequence": {
+        "description": "What a session edit does to one draft that places the session.",
+        "properties": {
+          "added": {
+            "description": "Hard violations the edit creates in this draft. Empty means it breaks nothing here \u2014 and the draft is still listed, because which drafts an edit reaches is itself what the person needs to know.",
+            "items": {
+              "$ref": "#/components/schemas/Violation"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "timetable": {
+            "$ref": "#/components/schemas/Reference"
+          }
+        },
+        "required": [
+          "timetable"
+        ],
+        "title": "EditConsequence",
+        "type": "object"
+      },
       "ErrorDetail": {
         "description": "One specific thing that was wrong, located precisely enough to act on.",
         "properties": {
@@ -950,6 +1018,27 @@
           "message"
         ],
         "title": "ErrorDetail",
+        "type": "object"
+      },
+      "FeatureCount": {
+        "description": "How many of one required feature a session needs, where the number matters.\n\nA list of these rather than a map, because JSON object keys are strings and a feature is\nan id: a map would arrive in Swift as `[String: Int]` and be parsed back by hand.",
+        "properties": {
+          "count": {
+            "description": "'This lab needs 30 workstations' is 30.",
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "feature_id": {
+            "title": "Feature Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "feature_id",
+          "count"
+        ],
+        "title": "FeatureCount",
         "type": "object"
       },
       "FeatureCreate": {
@@ -1166,6 +1255,48 @@
           "pivot": {
             "title": "Pivot",
             "type": "string"
+          },
+          "report": {
+            "description": "Everything currently wrong with a timetable.",
+            "properties": {
+              "hard_violations": {
+                "items": {
+                  "$ref": "#/components/schemas/Violation"
+                },
+                "title": "Hard Violations",
+                "type": "array"
+              },
+              "is_feasible": {
+                "title": "Is Feasible",
+                "type": "boolean"
+              },
+              "penalty": {
+                "title": "Penalty",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "penalty_breakdown": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "title": "Penalty Breakdown",
+                "type": "object"
+              },
+              "timetable_id": {
+                "title": "Timetable Id",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "timetable_id",
+              "is_feasible"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "slots_per_day": {
             "title": "Slots Per Day",
@@ -1719,6 +1850,58 @@
         "title": "MoveCheck",
         "type": "object"
       },
+      "MoveRefused": {
+        "description": "A 409 for a move the validator refuses, carrying what the validator said.\n\nAn RFC 9457 extension member rather than a list of `errors`, because these are not about\nthe request body: they are the validator's violations, in the shape every other route\nsends them, so a client shows the same sentence for a refused move as for a red cell.",
+        "properties": {
+          "detail": {
+            "default": "",
+            "description": "Explanation of this occurrence.",
+            "title": "Detail",
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "instance": {
+            "default": "",
+            "description": "Path that produced it.",
+            "title": "Instance",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Short, human-readable, constant per type.",
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "description": "Stable URI identifying the kind of problem.",
+            "title": "Type",
+            "type": "string"
+          },
+          "violations": {
+            "items": {
+              "$ref": "#/components/schemas/Violation"
+            },
+            "title": "Violations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "title": "MoveRefused",
+        "type": "object"
+      },
       "MoveVerdict": {
         "properties": {
           "legal": {
@@ -2255,6 +2438,71 @@
         "title": "ParamRead",
         "type": "object"
       },
+      "PatternShape": {
+        "description": "The shape the session was generated with, for the comparison the panel draws.\n\nDivergence is shown, never stored (5.2 D2): *\"3 h (pattern: 2 h)\"* is derived from this\nand the session side by side, so it needs no schema and cannot drift.",
+        "properties": {
+          "duration_slots": {
+            "title": "Duration Slots",
+            "type": "integer"
+          },
+          "instructors": {
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "title": "Instructors",
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind"
+          },
+          "required_counts": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureCount"
+            },
+            "title": "Required Counts",
+            "type": "array"
+          },
+          "required_features": {
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "title": "Required Features",
+            "type": "array"
+          },
+          "template_id": {
+            "title": "Template Id",
+            "type": "integer"
+          },
+          "week_pattern": {
+            "$ref": "#/components/schemas/WeekPattern",
+            "default": "every_week"
+          }
+        },
+        "required": [
+          "template_id",
+          "kind",
+          "duration_slots"
+        ],
+        "title": "PatternShape",
+        "type": "object"
+      },
+      "PlacedIn": {
+        "description": "One timetable the session is placed in.",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/TimetableStatus"
+          },
+          "timetable": {
+            "$ref": "#/components/schemas/Reference"
+          }
+        },
+        "required": [
+          "timetable",
+          "status"
+        ],
+        "title": "PlacedIn",
+        "type": "object"
+      },
       "PreflightProblem": {
         "properties": {
           "affected_session_ids": {
@@ -2632,6 +2880,266 @@
         "title": "RoomUpdate",
         "type": "object"
       },
+      "SessionEditReport": {
+        "description": "A session edit, previewed or made.\n\nThe preview and the edit are one code path: `dry_run=true` makes the edit inside a\nsavepoint, judges every draft, and rolls it back. A session is term data, so the edit\nreaches **every** draft that places it, and all of them are reported.",
+        "properties": {
+          "breaks_anything": {
+            "default": false,
+            "description": "Whether any draft gains a hard violation. False means the client can commit straight away with no question asked (5.2 D10).",
+            "title": "Breaks Anything",
+            "type": "boolean"
+          },
+          "committed": {
+            "description": "False for a dry run: nothing was written.",
+            "title": "Committed",
+            "type": "boolean"
+          },
+          "consequences": {
+            "items": {
+              "$ref": "#/components/schemas/EditConsequence"
+            },
+            "title": "Consequences",
+            "type": "array"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionRead"
+          }
+        },
+        "required": [
+          "session",
+          "committed"
+        ],
+        "title": "SessionEditReport",
+        "type": "object"
+      },
+      "SessionInspection": {
+        "description": "Everything true of one session in one timetable.",
+        "properties": {
+          "constraints": {
+            "description": "The rules that apply, closest first: named, then narrowed, then term-wide. Disabled rules naming this session are included and say so.",
+            "items": {
+              "$ref": "#/components/schemas/AppliedConstraint"
+            },
+            "title": "Constraints",
+            "type": "array"
+          },
+          "diverges_in": {
+            "description": "The `SessionRead` fields whose value differs from the pattern's.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Diverges In",
+            "type": "array"
+          },
+          "editable": {
+            "description": "Whether the session's shape can be edited: no published or archived timetable places it.",
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "hard_violations": {
+            "description": "Hard violations this session is involved in, each clash once, from this session's side.",
+            "items": {
+              "$ref": "#/components/schemas/Violation"
+            },
+            "title": "Hard Violations",
+            "type": "array"
+          },
+          "involved_in": {
+            "description": "Every soft violation this session is involved in, at full cost. One whose `involved` names more than this session is shared, and no one block is its cause.",
+            "items": {
+              "$ref": "#/components/schemas/Violation"
+            },
+            "title": "Involved In",
+            "type": "array"
+          },
+          "marginal": {
+            "description": "What removing this placement would save: the penalty with it minus the penalty without it. Negative when the timetable would be worse without it. Exact, and **not a share** \u2014 marginals do not add up across blocks. Null when unplaced.",
+            "title": "Marginal",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "not_editable_because": {
+            "title": "Not Editable Because",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pattern": {
+            "description": "The shape the session was generated with, for the comparison the panel draws.\n\nDivergence is shown, never stored (5.2 D2): *\"3 h (pattern: 2 h)\"* is derived from this\nand the session side by side, so it needs no schema and cannot drift.",
+            "properties": {
+              "duration_slots": {
+                "title": "Duration Slots",
+                "type": "integer"
+              },
+              "instructors": {
+                "items": {
+                  "$ref": "#/components/schemas/Reference"
+                },
+                "title": "Instructors",
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/SessionKind"
+              },
+              "required_counts": {
+                "items": {
+                  "$ref": "#/components/schemas/FeatureCount"
+                },
+                "title": "Required Counts",
+                "type": "array"
+              },
+              "required_features": {
+                "items": {
+                  "$ref": "#/components/schemas/Reference"
+                },
+                "title": "Required Features",
+                "type": "array"
+              },
+              "template_id": {
+                "title": "Template Id",
+                "type": "integer"
+              },
+              "week_pattern": {
+                "$ref": "#/components/schemas/WeekPattern",
+                "default": "every_week"
+              }
+            },
+            "required": [
+              "template_id",
+              "kind",
+              "duration_slots"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "penalty": {
+            "default": 0,
+            "description": "The whole timetable's penalty.",
+            "title": "Penalty",
+            "type": "integer"
+          },
+          "placed_in": {
+            "description": "Every timetable of the term that places this session. An edit to the session reaches all of them, so the panel says so before the edit, not after.",
+            "items": {
+              "$ref": "#/components/schemas/PlacedIn"
+            },
+            "title": "Placed In",
+            "type": "array"
+          },
+          "placement": {
+            "description": "Where it sits in this timetable; null when unplaced.",
+            "properties": {
+              "attendees": {
+                "items": {
+                  "$ref": "#/components/schemas/Reference"
+                },
+                "title": "Attendees",
+                "type": "array"
+              },
+              "course": {
+                "description": "A pointer to another resource, with enough label to display without a second call.\n\nReturning bare ids would force the client to fetch every related name separately,\nwhich for a timetable grid means hundreds of requests to render one screen.",
+                "properties": {
+                  "id": {
+                    "title": "Id",
+                    "type": "integer"
+                  },
+                  "name": {
+                    "default": "",
+                    "title": "Name",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "end_slot": {
+                "default": 0,
+                "description": "Exclusive: start + duration.",
+                "title": "End Slot",
+                "type": "integer"
+              },
+              "id": {
+                "title": "Id",
+                "type": "integer"
+              },
+              "instructors": {
+                "items": {
+                  "$ref": "#/components/schemas/Reference"
+                },
+                "title": "Instructors",
+                "type": "array"
+              },
+              "is_pinned": {
+                "title": "Is Pinned",
+                "type": "boolean"
+              },
+              "room": {
+                "description": "A pointer to another resource, with enough label to display without a second call.\n\nReturning bare ids would force the client to fetch every related name separately,\nwhich for a timetable grid means hundreds of requests to render one screen.",
+                "properties": {
+                  "id": {
+                    "title": "Id",
+                    "type": "integer"
+                  },
+                  "name": {
+                    "default": "",
+                    "title": "Name",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "session_id": {
+                "title": "Session Id",
+                "type": "integer"
+              },
+              "start_slot": {
+                "title": "Start Slot",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "session_id",
+              "start_slot",
+              "is_pinned"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionRead"
+          },
+          "timetable_id": {
+            "title": "Timetable Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "timetable_id",
+          "session",
+          "editable"
+        ],
+        "title": "SessionInspection",
+        "type": "object"
+      },
       "SessionKind": {
         "enum": [
           "lecture",
@@ -2704,12 +3212,31 @@
             "title": "Offering Id",
             "type": "integer"
           },
+          "required_counts": {
+            "items": {
+              "$ref": "#/components/schemas/FeatureCount"
+            },
+            "title": "Required Counts",
+            "type": "array"
+          },
           "required_features": {
             "items": {
               "$ref": "#/components/schemas/Reference"
             },
             "title": "Required Features",
             "type": "array"
+          },
+          "template_id": {
+            "description": "The pattern that generated this session. Never null through the API; nullable only as the backstop of a deleted pattern.",
+            "title": "Template Id",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "week_pattern": {
+            "$ref": "#/components/schemas/WeekPattern",
+            "default": "every_week"
           }
         },
         "required": [
@@ -2877,6 +3404,8 @@
         "type": "object"
       },
       "SessionUpdate": {
+        "additionalProperties": false,
+        "description": "The shape of one session, which may diverge from its pattern (5.2 D2).\n\n**Who attends is not here, and never will be.** It is the session's identity: expansion\nmatches sessions to their pattern by who attends them, and a session edited to different\nattendees is mistaken for another \u2014 measured, the next expansion deleted the wrong one and\nleft a placement on a stranger. Change the pattern instead. Sending an identity field is a\n422 with that sentence, and any other unknown field is a 422 too: a field the engine\nignored is an edit the person believes happened.",
         "properties": {
           "duration_slots": {
             "minimum": 1.0,
@@ -2896,6 +3425,30 @@
               "null"
             ]
           },
+          "kind": {
+            "enum": [
+              "lecture",
+              "lab",
+              "tutorial",
+              "seminar",
+              "other"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required_counts": {
+            "description": "Replaces every count. Each must be for a feature in `required_feature_ids` as the edit leaves it.",
+            "items": {
+              "$ref": "#/components/schemas/FeatureCount"
+            },
+            "title": "Required Counts",
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "required_feature_ids": {
             "items": {
               "type": "integer"
@@ -2903,6 +3456,18 @@
             "title": "Required Feature Ids",
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "week_pattern": {
+            "description": "Which weeks of the term a teaching block actually happens in.\n\nA pattern rather than a mask over a 13-week horizon. Fortnightly labs are real \u2014\nequipment gets shared between cohorts \u2014 and a repeating week cannot say so. A full\nhorizon would multiply the solver's variables by the number of weeks, which\nDecision #35 already warns about at department scale, to buy \"weeks 3, 7 and 11\"\nthat nobody has asked for.\n\nTwo blocks can only clash if their patterns can coincide, which is the whole of the\nrule the solver needs.",
+            "enum": [
+              "every_week",
+              "odd_weeks",
+              "even_weeks"
+            ],
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -3962,6 +4527,26 @@
               "null"
             ]
           },
+          "cost": {
+            "default": 0,
+            "description": "What this adds to the penalty: units times the rule's weight. Zero for a hard violation, which is refused rather than priced.",
+            "title": "Cost",
+            "type": "integer"
+          },
+          "involved": {
+            "description": "Every session this is about, ascending, always including `session_id` and `conflicting_session_id`. `session_id` is where a violation is *filed*, and for anything about a whole day that is a convention \u2014 idle hours are filed against the first session that day \u2014 so a client asking what is wrong around a block asks this.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Involved",
+            "type": "array"
+          },
+          "is_hard": {
+            "default": true,
+            "description": "Hard makes a timetable invalid; soft makes it worse.",
+            "title": "Is Hard",
+            "type": "boolean"
+          },
           "message": {
             "description": "Plain language, shown directly to the user.",
             "title": "Message",
@@ -4027,6 +4612,16 @@
         ],
         "title": "ViolationReport",
         "type": "object"
+      },
+      "WeekPattern": {
+        "description": "Which weeks of the term a teaching block actually happens in.\n\nA pattern rather than a mask over a 13-week horizon. Fortnightly labs are real \u2014\nequipment gets shared between cohorts \u2014 and a repeating week cannot say so. A full\nhorizon would multiply the solver's variables by the number of weeks, which\nDecision #35 already warns about at department scale, to buy \"weeks 3, 7 and 11\"\nthat nobody has asked for.\n\nTwo blocks can only clash if their patterns can coincide, which is the whole of the\nrule the solver needs.",
+        "enum": [
+          "every_week",
+          "odd_weeks",
+          "even_weeks"
+        ],
+        "title": "WeekPattern",
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -4114,7 +4709,7 @@
         ]
       },
       "patch": {
-        "description": "Where a drag lands, and where pinning is toggled.",
+        "description": "Move a placed session, change its room, or pin it \u2014 in a draft (5.2 D3).\n\nThe one write path for a placement: the inspector calls it now, 5.4's drop will call it,\nand 5.6 will wrap it in commands. **A move the validator refuses is refused** with a 409\nwhose `violations` are the validator's own, so a client repeats the engine's sentence and\nnever decides legality itself (#5). A move is judged before a pin is written, so a refused\nrequest changes nothing.\n\nNo undo until 5.6: a move is reversed by moving it back.",
         "operationId": "updateAssignment",
         "parameters": [
           {
@@ -4163,12 +4758,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/MoveRefused"
                 }
               },
               "application/problem+json": {}
             },
-            "description": "ConflictError"
+            "description": "Move refused, or not a draft"
           },
           "422": {
             "content": {
@@ -4180,17 +4775,6 @@
               "application/problem+json": {}
             },
             "description": "Validation failed"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              },
-              "application/problem+json": {}
-            },
-            "description": "Not implemented yet"
           }
         },
         "summary": "Update Assignment",
@@ -8203,7 +8787,7 @@
         ]
       },
       "patch": {
-        "description": "Lets one session diverge from its template. Refused while it is scheduled, since\nevery editable field here changes whether an existing placement is still legal.",
+        "description": "Let one session diverge from its pattern, in every draft that places it (5.2 D1).\n\nRefused with a 409 when a published or archived timetable places the session: a\ntimetable people have been given does not change underneath them. In drafts the edit is\nallowed, and the report names, per draft, the hard violations it adds. Who attends is\nnever editable here \u2014 it is the session's identity, and the pattern's to change.",
         "operationId": "updateSession",
         "parameters": [
           {
@@ -8213,6 +8797,18 @@
             "schema": {
               "title": "Session Id",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Make the edit, judge every draft that places the session, and roll it back. The preview and the edit are one code path.",
+            "in": "query",
+            "name": "dry_run",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Make the edit, judge every draft that places the session, and roll it back. The preview and the edit are one code path.",
+              "title": "Dry Run",
+              "type": "boolean"
             }
           }
         ],
@@ -8231,7 +8827,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionRead"
+                  "$ref": "#/components/schemas/SessionEditReport"
                 }
               }
             },
@@ -12119,6 +12715,92 @@
           }
         },
         "summary": "Redo",
+        "tags": [
+          "timetables"
+        ]
+      }
+    },
+    "/api/v1/timetables/{timetable_id}/sessions/{session_id}": {
+      "get": {
+        "description": "Everything the inspector shows about one block, in one request (5.2 D5).\n\nThe block's fields and how they differ from its pattern, where it sits, which timetables\nan edit to it would reach, what is wrong around it, what it costs, and the rules that\napply to it. The reading itself is `tessera.export.inspection`; this adds what only the\ndatabase knows \u2014 names, the pattern, and the other timetables.\n\nAn unplaced session can be inspected: it has no placement and no marginal, and everything\nelse about it is still true. A session of another term is a 404, because it is not in this\ntimetable and never could be.",
+        "operationId": "inspectSession",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "timetable_id",
+            "required": true,
+            "schema": {
+              "title": "Timetable Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInspection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "ConflictError"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Validation failed"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not implemented yet"
+          }
+        },
+        "summary": "Inspect Session",
         "tags": [
           "timetables"
         ]

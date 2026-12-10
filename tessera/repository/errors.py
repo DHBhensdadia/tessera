@@ -10,6 +10,13 @@ The API translates these at its edge.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from tessera.domain.validation import Violation
+
 
 class RepositoryError(Exception):
     """Base for anything the repository refuses to do."""
@@ -72,6 +79,21 @@ class RuleViolationError(RepositoryError):
         super().__init__(message)
         self.message = message
         self.field = field
+
+
+class IllegalMoveError(ConflictError):
+    """The validator refuses this placement, and here is what it said.
+
+    A conflict rather than a rule violation: the move is a coherent request that the
+    timetable's *current* state forbids — the room is taken, the instructor is teaching —
+    and moving something else first could make it legal. ``violations`` are the hard ones
+    the validator found, so a client can show the validator's sentences rather than its own
+    (#5: the client never decides legality, it asks and repeats the answer).
+    """
+
+    def __init__(self, message: str, *, violations: Sequence[Violation]) -> None:
+        super().__init__(message, blockers={"hard_violations": len(violations)})
+        self.violations = tuple(violations)
 
 
 def first_message(error: ValueError) -> str:

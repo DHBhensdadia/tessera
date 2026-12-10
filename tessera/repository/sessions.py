@@ -11,8 +11,9 @@ shapes two things here:
 * ``session.template_id`` is nullable only because ``ON DELETE SET NULL`` exists as a
   backstop. Through the API it is never null, and the functions below keep it that way.
 * Editing a session is editing *generated* data. It is allowed — the domain calls a
-  session "the scheduled reality" and the contract has ``PATCH /sessions/{id}`` — but
-  only while nothing has been scheduled on top of it. See `update_session`.
+  session "the scheduled reality" and the contract has ``PATCH /sessions/{id}`` — in
+  every draft that places it, never under a published or archived timetable, and only
+  its shape: who it is *for* belongs to the pattern. See `update_session`.
 
 The rules about what a template or session *is* — that it must be taught to someone,
 how many sessions a pattern produces — are not here. They live in
@@ -22,18 +23,30 @@ object and letting it object.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.domain import entities as d
-from tessera.domain.ids import StudentGroupId
+from tessera.domain.ids import FeatureId, SessionId, StudentGroupId, TimetableId
+from tessera.domain.timetable import Timetable, TimetableStatus
+from tessera.domain.validation import (
+    Placement,
+    Violation,
+    from_one_side,
+    introduced,
+    validate,
+)
 from tessera.repository import groups as groups_repo
 from tessera.repository import mappers
 from tessera.repository import models as m
-from tessera.repository.errors import ConflictError
+from tessera.repository import snapshot as snapshot_repo
+from tessera.repository import timetables as timetables_repo
+from tessera.repository.errors import ConflictError, RuleViolationError
 from tessera.repository.structure import _check_exist, _get_or_404
 
 # --------------------------------------------------------------------------------
@@ -382,65 +395,229 @@ def get_session(session: DbSession, session_id: int) -> d.Session:
     return mappers.session_to_domain(_get_or_404(session, m.Session, session_id))
 
 
-def update_session(session: DbSession, session_id: int, *, changes: Mapping[str, Any]) -> d.Session:
-    """Let one session diverge from its template.
+#: The shape fields `update_session` accepts, as the wire spells them: the domain's
+#: `SESSION_SHAPE` with `required_features` named by id, as everywhere else on the wire.
+EDITABLE = tuple(
+    sorted("required_feature_ids" if f == "required_features" else f for f in d.SESSION_SHAPE)
+)
 
-    Lengthening a single lab, or requiring a projector for one of three lectures, is a
-    real thing to want, and the domain expects it: duration, kind and requirements are
-    *copied* into a session precisely so editing the template afterwards cannot alter
-    timetables already built from it.
 
-    **Refused while the session is scheduled.** Every editable field here changes
-    whether an existing placement is still legal — a longer session may run through a
-    break or off the end of the day, a new required feature may not exist in the
-    assigned room, a new instructor may already be teaching then. Allowing the edit
-    would leave a published timetable quietly invalid, which is the failure this whole
-    phase keeps guarding against. The draft is discarded or the session unpinned first.
+@dataclass(frozen=True, slots=True)
+class Consequence:
+    """What an edit does to one draft that places the session."""
+
+    timetable_id: TimetableId
+    timetable_name: str
+    added: tuple[Violation, ...]
+    """Hard violations the edit creates here, each clash once and from the edited session's
+    side. Empty means the edit breaks nothing in this draft, which is the common case and is
+    reported rather than omitted: the list of drafts is itself what the person is told —
+    *"placed in 3 drafts"*."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionEdit:
+    """A session as an edit leaves it, and what the edit costs everywhere it is placed."""
+
+    session: d.Session
+    consequences: tuple[Consequence, ...]
+    committed: bool
+
+    @property
+    def breaks_anything(self) -> bool:
+        return any(c.added for c in self.consequences)
+
+
+def _placing_timetables(session: DbSession, session_id: int) -> list[m.Timetable]:
+    """Every timetable with this session in it, oldest first."""
+    return list(
+        session.scalars(
+            select(m.Timetable)
+            .join(m.Assignment, m.Assignment.timetable_id == m.Timetable.id)
+            .where(m.Assignment.session_id == session_id)
+            .order_by(m.Timetable.id)
+        ).unique()
+    )
+
+
+def placed_in(session: DbSession, session_id: int) -> list[Timetable]:
+    """Every timetable of the term that places this session, oldest first.
+
+    An edit to the session reaches all of them, so the inspector lists them before the edit
+    rather than the dry run discovering them after.
+    """
+    _get_or_404(session, m.Session, session_id)
+    return [mappers.timetable_to_domain(t) for t in _placing_timetables(session, session_id)]
+
+
+def edit_refusal(timetables: Sequence[Timetable]) -> str | None:
+    """Why a session placed in these timetables cannot be edited, or `None` when it can.
+
+    One sentence for the refusal and for the inspector that explains, ahead of time, why its
+    fields are read-only — the same words in both places, from here.
+    """
+    frozen = [t for t in timetables if not t.is_editable]
+    if not frozen:
+        return None
+    return (
+        f"'{frozen[0].name}' is {frozen[0].status.value} and places this session, and a "
+        "timetable people have been given does not change underneath them. Duplicate the term "
+        "to plan the change there."
+    )
+
+
+def _judge(
+    session: DbSession, term_id: int, drafts: Mapping[int, Sequence[Placement]]
+) -> dict[int, tuple[Violation, ...]]:
+    """The hard violations of each draft, from one load of the term.
+
+    The term is read once and judged under each draft's placements (`Snapshot.placing`),
+    so a session placed in five drafts costs one load and five validator passes, not five
+    loads.
+    """
+    if not drafts:
+        return {}
+    term = snapshot_repo.load(session, term_id)
+    return {tid: validate(term.placing(placed)).hard for tid, placed in drafts.items()}
+
+
+def update_session(
+    session: DbSession,
+    session_id: int,
+    *,
+    changes: Mapping[str, Any],
+    dry_run: bool = False,
+) -> SessionEdit:
+    """Let one session diverge from its pattern, and say what that breaks before it does.
+
+    Lengthening a single lab, or requiring a projector for one of three lectures, is a real
+    thing to want, and the domain expects it: shape is *copied* into a session precisely so
+    editing the pattern afterwards cannot alter timetables already built from it.
+
+    **Allowed while placed in drafts** (5.2 D1, superseding #56). #56 refused any edit to a
+    placed session, so that a published timetable could not become quietly invalid. Its
+    reason still holds for published and archived timetables, which are refused here by
+    name. In a draft the edit is allowed and is not quiet: every draft that places the
+    session is judged before and after, and `Consequence.added` lists what the edit breaks
+    in each. A session is term data, so an edit reaches every draft at once — which is why
+    all of them are reported and not only the one on screen.
+
+    **`dry_run`** makes the same edit inside a savepoint and rolls it back, so the preview
+    and the real thing are one code path — the import report's pattern (#73). An edit that
+    breaks nothing is committed by the caller with no second question; one that breaks
+    something is shown first.
+
+    Identity (`SESSION_IDENTITY`) is refused with the reason, and so is anything else this
+    does not know: a field silently ignored is an edit the person believes happened. A field
+    sent as `None` is one the caller is not changing, since no shape field can be empty.
     """
     row = _get_or_404(session, m.Session, session_id)
+    changes = {field: value for field, value in changes.items() if value is not None}
 
-    scheduled = _scheduled_count(session, [session_id])
-    if scheduled:
-        raise ConflictError(
-            "this session is scheduled; unschedule it before editing",
-            blockers={"assignments": scheduled},
+    for field, reason in d.SESSION_IDENTITY.items():
+        if field in changes:
+            raise RuleViolationError(reason, field=field)
+    unknown = sorted(set(changes) - set(EDITABLE))
+    if unknown:
+        raise RuleViolationError(
+            f"a session has no editable field {unknown[0]!r}", field=unknown[0]
         )
 
+    placing = _placing_timetables(session, session_id)
+    refusal = edit_refusal([mappers.timetable_to_domain(t) for t in placing])
+    if refusal is not None:
+        frozen = Counter(t.status for t in placing if t.status != TimetableStatus.DRAFT.value)
+        raise ConflictError(refusal, blockers=dict(frozen))
+
+    drafts = {
+        int(t.id): [Placement.of(a) for a in timetables_repo.assignments_of(session, int(t.id))]
+        for t in placing
+    }
+    before = _judge(session, row.term_id, drafts)
+
+    savepoint = session.begin_nested()
+    try:
+        edited = _apply(session, row, changes)
+        after = _judge(session, row.term_id, drafts)
+    except BaseException:
+        savepoint.rollback()
+        raise
+    consequences = tuple(
+        Consequence(
+            timetable_id=TimetableId(t.id),
+            timetable_name=t.name,
+            added=from_one_side(
+                SessionId(session_id), introduced(before[int(t.id)], after[int(t.id)])
+            ),
+        )
+        for t in placing
+    )
+    if dry_run:
+        savepoint.rollback()
+    else:
+        savepoint.commit()
+    return SessionEdit(session=edited, consequences=consequences, committed=not dry_run)
+
+
+def _apply(session: DbSession, row: m.Session, changes: Mapping[str, Any]) -> d.Session:
+    """Write the shape fields `changes` names onto `row`, after the domain has accepted them.
+
+    The domain object is built first, from what the row *would* hold, so every rule about
+    what a session may be — counts only for features it requires, at least one attendee —
+    is the domain's and is checked before anything is written.
+    """
+    kind = d.SessionKind(changes.get("kind", row.kind))
     duration = int(changes.get("duration_slots", row.duration_slots))
     if "duration_slots" in changes:
         _reject_unplaceable_duration(session, row.term_id, duration)
+    pattern = d.WeekPattern(changes.get("week_pattern", row.week_pattern))
 
-    instructors = changes.get("instructor_ids")
-    features = changes.get("required_feature_ids")
+    instructor_ids = [
+        int(i) for i in changes.get("instructor_ids", (i.id for i in row.instructors))
+    ]
+    feature_ids = [
+        int(f) for f in changes.get("required_feature_ids", (f.id for f in row.required_features))
+    ]
+    counts_given = changes.get("required_counts")
+    counts = (
+        {int(f): int(n) for f, n in counts_given.items()}
+        if counts_given is not None
+        # A feature that is no longer required takes its count with it; one that stays keeps
+        # it, as `_links_for` keeps the row. Otherwise dropping a feature would fail on a
+        # count the person never mentioned.
+        else {f: n for f, n in row.feature_counts.items() if f in set(feature_ids)}
+    )
+
     _validated(
         d.Session,
         offering_id=row.offering_id,
         template_id=row.template_id,
-        kind=d.SessionKind(row.kind),
+        kind=kind,
         duration_slots=duration,
         occurrence=row.occurrence,
         attendee_ids=frozenset(g.id for g in row.attendees),
-        instructor_ids=frozenset(
-            instructors if instructors is not None else [i.id for i in row.instructors]
-        ),
-        required_features=frozenset(
-            features if features is not None else [f.id for f in row.required_features]
-        ),
+        instructor_ids=frozenset(instructor_ids),
+        required_features=frozenset(feature_ids),
+        required_counts={FeatureId(f): n for f, n in counts.items()},
+        week_pattern=pattern,
     )
 
-    if "duration_slots" in changes:
-        row.duration_slots = duration
-    if instructors is not None:
-        _check_exist(session, m.Instructor, {int(i) for i in instructors}, "instructor_ids")
+    if "instructor_ids" in changes:
+        _check_exist(session, m.Instructor, set(instructor_ids), "instructor_ids")
         row.instructors = list(
-            session.scalars(select(m.Instructor).where(m.Instructor.id.in_(list(instructors))))
+            session.scalars(select(m.Instructor).where(m.Instructor.id.in_(instructor_ids)))
         )
-    if features is not None:
-        _check_exist(session, m.Feature, {int(i) for i in features}, "required_feature_ids")
+    if "required_feature_ids" in changes:
+        _check_exist(session, m.Feature, set(feature_ids), "required_feature_ids")
         row.required_features = list(
-            session.scalars(select(m.Feature).where(m.Feature.id.in_(list(features))))
+            session.scalars(select(m.Feature).where(m.Feature.id.in_(feature_ids)))
         )
-
+    row.kind = kind.value
+    row.duration_slots = duration
+    row.week_pattern = pattern.value
+    session.flush()
+    # After the links exist: a count is a quantity on the link to a required feature.
+    row.set_feature_counts(counts)
     session.flush()
     return mappers.session_to_domain(row)
 

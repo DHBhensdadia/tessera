@@ -327,6 +327,17 @@ def test_every_operation_id_is_readable_and_unique(app: FastAPI) -> None:
     assert not malformed, f"these are not lowerCamelCase: {malformed[:8]}"
 
 
+def test_who_attends_a_session_is_not_editable(app: FastAPI) -> None:
+    """The inspector's exit test says *every field is editable*, which makes it exactly where
+    somebody would add this one. Expansion finds a session by who attends it, so editing that
+    makes it delete somebody else's (plan 5.2 §1b, D2).
+    """
+    schema = app.openapi()["components"]["schemas"]["SessionUpdate"]
+
+    assert "attendee_ids" not in schema["properties"]
+    assert schema["additionalProperties"] is False, "and sending it anyway is an error"
+
+
 def test_the_snapshot_is_not_stale(snapshot: dict[str, Any]) -> None:
     """The committed document describes the version it was generated from.
 

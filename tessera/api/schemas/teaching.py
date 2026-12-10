@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, model_validator
 
 from tessera.api.schemas.common import Reference, Wire
-from tessera.domain.entities import SessionKind, UnavailabilityKind
+from tessera.api.schemas.timetables import Violation
+from tessera.domain.entities import (
+    SESSION_IDENTITY,
+    SessionKind,
+    UnavailabilityKind,
+    WeekPattern,
+)
 
 
 class TimeGridCreate(Wire):
@@ -161,15 +168,59 @@ class SessionTemplateRead(Wire):
     session_count: int = 0
 
 
+class FeatureCount(Wire):
+    """How many of one required feature a session needs, where the number matters.
+
+    A list of these rather than a map, because JSON object keys are strings and a feature is
+    an id: a map would arrive in Swift as `[String: Int]` and be parsed back by hand.
+    """
+
+    feature_id: int
+    count: int = Field(ge=1, description="'This lab needs 30 workstations' is 30.")
+
+
 class SessionUpdate(Wire):
+    """The shape of one session, which may diverge from its pattern (5.2 D2).
+
+    **Who attends is not here, and never will be.** It is the session's identity: expansion
+    matches sessions to their pattern by who attends them, and a session edited to different
+    attendees is mistaken for another — measured, the next expansion deleted the wrong one and
+    left a placement on a stranger. Change the pattern instead. Sending an identity field is a
+    422 with that sentence, and any other unknown field is a 422 too: a field the engine
+    ignored is an edit the person believes happened.
+    """
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    kind: SessionKind | None = None
     duration_slots: int | None = Field(default=None, ge=1)
     instructor_ids: list[int] | None = None
     required_feature_ids: list[int] | None = None
+    required_counts: list[FeatureCount] | None = Field(
+        default=None,
+        description="Replaces every count. Each must be for a feature in "
+        "`required_feature_ids` as the edit leaves it.",
+    )
+    week_pattern: WeekPattern | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _identity_is_not_editable_here(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field, reason in SESSION_IDENTITY.items():
+                if field in data:
+                    raise ValueError(f"{field}: {reason}")
+        return data
 
 
 class SessionRead(Wire):
     id: int
     offering_id: int
+    template_id: int | None = Field(
+        default=None,
+        description="The pattern that generated this session. Never null through the API; "
+        "nullable only as the backstop of a deleted pattern.",
+    )
     course: Reference | None = None
     kind: SessionKind
     duration_slots: int
@@ -177,7 +228,39 @@ class SessionRead(Wire):
     attendees: list[Reference] = Field(default_factory=list)
     instructors: list[Reference] = Field(default_factory=list)
     required_features: list[Reference] = Field(default_factory=list)
+    required_counts: list[FeatureCount] = Field(default_factory=list)
+    week_pattern: WeekPattern = WeekPattern.EVERY_WEEK
     headcount: int = 0
+
+
+class EditConsequence(Wire):
+    """What a session edit does to one draft that places the session."""
+
+    timetable: Reference
+    added: list[Violation] = Field(
+        default_factory=list,
+        description="Hard violations the edit creates in this draft. Empty means it breaks "
+        "nothing here — and the draft is still listed, because which drafts an edit reaches "
+        "is itself what the person needs to know.",
+    )
+
+
+class SessionEditReport(Wire):
+    """A session edit, previewed or made.
+
+    The preview and the edit are one code path: `dry_run=true` makes the edit inside a
+    savepoint, judges every draft, and rolls it back. A session is term data, so the edit
+    reaches **every** draft that places it, and all of them are reported.
+    """
+
+    session: SessionRead
+    consequences: list[EditConsequence] = Field(default_factory=list)
+    committed: bool = Field(description="False for a dry run: nothing was written.")
+    breaks_anything: bool = Field(
+        default=False,
+        description="Whether any draft gains a hard violation. False means the client can "
+        "commit straight away with no question asked (5.2 D10).",
+    )
 
 
 class UnavailabilityCreate(Wire):

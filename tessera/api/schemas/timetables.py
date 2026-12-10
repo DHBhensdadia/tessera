@@ -13,6 +13,7 @@ from pydantic import Field
 
 from tessera.api.schemas.common import Reference, Timestamp, Wire
 from tessera.domain.timetable import CommandKind, TimetableStatus
+from tessera.domain.validation import Violation as Found
 
 
 class TimetableCreate(Wire):
@@ -109,6 +110,39 @@ class Violation(Wire):
     )
     conflicting_session_id: int | None = None
     conflicting_assignment_id: int | None = None
+    involved: list[int] = Field(
+        default_factory=list,
+        description="Every session this is about, ascending, always including `session_id` "
+        "and `conflicting_session_id`. `session_id` is where a violation is *filed*, and for "
+        "anything about a whole day that is a convention — idle hours are filed against the "
+        "first session that day — so a client asking what is wrong around a block asks this.",
+    )
+    is_hard: bool = Field(
+        default=True, description="Hard makes a timetable invalid; soft makes it worse."
+    )
+    cost: int = Field(
+        default=0,
+        description="What this adds to the penalty: units times the rule's weight. Zero for a "
+        "hard violation, which is refused rather than priced.",
+    )
+
+    @classmethod
+    def of(cls, found: Found) -> Violation:
+        """The validator's violation, as the wire carries it. One conversion for every route."""
+        return cls(
+            rule=found.rule,
+            message=found.message,
+            session_id=int(found.session_id),
+            conflicting_session_id=(
+                int(found.conflicting_session_id) if found.conflicting_session_id else None
+            ),
+            conflicting_assignment_id=(
+                int(found.conflicting_assignment_id) if found.conflicting_assignment_id else None
+            ),
+            involved=[int(i) for i in found.involved],
+            is_hard=found.is_hard,
+            cost=found.cost,
+        )
 
 
 class MoveVerdict(Wire):
@@ -261,6 +295,13 @@ class GridView(Wire):
     slots_per_day: int
     break_slots: list[int] = Field(default_factory=list)
     columns: list[GridColumn] = Field(default_factory=list)
+    report: ViolationReport | None = Field(
+        default=None,
+        description="The validation the grid was drawn from — the same report "
+        "`/violations` returns. The route runs the validator to mark broken blocks anyway, and "
+        "returning it saves the screen a second request and the engine a second pass, which "
+        "after an edit is most of the refresh at the ceiling (5.2 D9).",
+    )
     tints_reused: int = Field(
         default=0,
         description="Courses in the whole term that had to take a colour already used by a "

@@ -322,6 +322,38 @@ class Session(_Entity):
         return self
 
 
+#: What a session *is*, as opposed to what it is like, and why each cannot be edited on
+#: the session (5.2 D2). Every field of `Session` is here or in `SESSION_SHAPE`; a test
+#: fails when one is added to neither, so a new field arrives with a decision about it.
+#:
+#: Attendees are the one that matters. Expansion reconciles a component's sessions by
+#: *(pattern, who attends, which repeat)* (#58), so a session whose attendees were edited no
+#: longer matches the key it was generated under: measured, the next expansion deleted a
+#: different session from the one edited and left the edited one's placement on a stranger
+#: (plan 5.2 §1b). Who a session is for is changed on the pattern, where reconciliation sees
+#: it.
+SESSION_IDENTITY: Mapping[str, str] = {
+    "id": "a session's id never changes",
+    "offering_id": "a session belongs to the course offering that generated it",
+    "template_id": "a session belongs to the pattern that generated it",
+    "occurrence": "which repeat a session is is set by expansion",
+    "attendee_ids": "who attends a session is set by its pattern; change the pattern",
+}
+
+#: What a session is like: copied from its pattern, and editable so that one session can
+#: diverge from it — the long lab, the lecture that needs a projector (5.2 D2).
+SESSION_SHAPE: frozenset[str] = frozenset(
+    {
+        "kind",
+        "duration_slots",
+        "instructor_ids",
+        "required_features",
+        "required_counts",
+        "week_pattern",
+    }
+)
+
+
 class UnavailabilityKind(StrEnum):
     INSTRUCTOR = "instructor"
     ROOM = "room"

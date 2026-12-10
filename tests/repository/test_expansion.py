@@ -13,44 +13,10 @@ from sqlalchemy.orm import Session as DbSession
 from tessera.domain import entities as d
 from tessera.repository import calendar as calendar_repo
 from tessera.repository import expansion as repo
-from tessera.repository import groups as groups_repo
 from tessera.repository import models as m
 from tessera.repository import sessions as sessions_repo
 from tessera.repository import teaching as teaching_repo
-from tessera.repository.errors import ConflictError, NotFoundError
-
-
-@pytest.fixture
-def offering_id(db: DbSession, institution: m.Institution, grid: m.TimeGrid) -> int:
-    term = calendar_repo.create_term(
-        db,
-        institution_id=institution.id,
-        time_grid_id=grid.id,
-        academic_year="2026-27",
-        name="Autumn",
-    )
-    course = teaching_repo.create_course(db, code="CS301", name="Operating Systems")
-    assert term.id is not None and course.id is not None
-    created = calendar_repo.create_offering(db, term_id=term.id, course_id=course.id)
-    assert created.id is not None
-    return int(created.id)
-
-
-@pytest.fixture
-def intake(db: DbSession) -> int:
-    created = groups_repo.create_group(db, name="2024 Intake", size=120)
-    assert created.id is not None
-    return int(created.id)
-
-
-@pytest.fixture
-def batches(db: DbSession, intake: int) -> list[int]:
-    ids = []
-    for name in ("A1", "A2", "A3"):
-        created = groups_repo.create_group(db, name=name, size=40, parent_id=intake)
-        assert created.id is not None
-        ids.append(int(created.id))
-    return ids
+from tessera.repository.errors import ConflictError, NotFoundError, RuleViolationError
 
 
 def lectures(db: DbSession, offering_id: int, intake: int, *, per_week: int = 3) -> int:
@@ -164,6 +130,52 @@ class TestOccurrenceNumbering:
             for s in produced
         }
         assert by_group == {batches[0]: [0, 1], batches[1]: [0, 1], batches[2]: [0, 1]}
+
+
+class TestWhoASessionIsFor:
+    def test_it_cannot_be_changed_under_expansion(
+        self, db: DbSession, offering_id: int, batches: list[int]
+    ) -> None:
+        """Plan 5.2 §1b. Expansion matches a session to its pattern by who attends it, so a
+        session edited to different attendees is mistaken for another one. Measured before
+        the refusal existed: A1's lab, edited to be for A2, made the next expansion delete
+        *A2's* lab and generate a new one for A1 — and where A1's lab was placed, its
+        placement was then for A2's students.
+        """
+        labs(db, offering_id, batches)
+        before = {s.id: s.attendee_ids for s in repo.expand(db, offering_id)}
+        edited = min(int(i) for i in before if i is not None)
+        schedule(db, edited)
+
+        with pytest.raises(RuleViolationError, match="change the pattern"):
+            sessions_repo.update_session(db, edited, changes={"attendee_ids": [batches[1]]})
+
+        after = {s.id: s.attendee_ids for s in repo.expand(db, offering_id)}
+        assert after == before
+
+    def test_everything_else_about_it_can(
+        self, db: DbSession, offering_id: int, batches: list[int]
+    ) -> None:
+        """The other half: no editable field is part of what expansion matches on, so a
+        session that diverged is still recognised as itself."""
+        labs(db, offering_id, batches)
+        before = {s.id: s.attendee_ids for s in repo.expand(db, offering_id)}
+        edited = min(int(i) for i in before if i is not None)
+
+        sessions_repo.update_session(
+            db,
+            edited,
+            changes={
+                "kind": d.SessionKind.TUTORIAL,
+                "duration_slots": 2,
+                "week_pattern": d.WeekPattern.ODD_WEEKS,
+            },
+        )
+
+        after = repo.expand(db, offering_id)
+        assert {s.id: s.attendee_ids for s in after} == before
+        kept = next(s for s in after if s.id == edited)
+        assert (kept.kind, kept.duration_slots) == (d.SessionKind.TUTORIAL, 2)
 
 
 class TestRunningItTwice:

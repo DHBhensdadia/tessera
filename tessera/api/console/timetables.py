@@ -114,7 +114,7 @@ def read_timetable(
     timetable = repo.get_timetable(db, timetable_id)
     term_id = int(timetable.term_id or 0)
     term = snapshot_repo.load(db, term_id, seed_timetable_id=timetable_id)
-    labels = targets.labels(db, term_id=term_id)
+    labels = targets.labels(db)
 
     by = grid.Pivot(pivot) if pivot in set(grid.Pivot) else grid.Pivot.GROUP
     available = grid.subjects(term, labels, by)

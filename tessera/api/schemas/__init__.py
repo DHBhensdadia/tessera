@@ -25,6 +25,12 @@ from tessera.api.schemas.groups import (
     StudentGroupTree,
     StudentGroupUpdate,
 )
+from tessera.api.schemas.inspection import (
+    AppliedConstraint,
+    PatternShape,
+    PlacedIn,
+    SessionInspection,
+)
 from tessera.api.schemas.solving import (
     ConflictingRequirement,
     InfeasibilityReport,
@@ -61,8 +67,11 @@ from tessera.api.schemas.structure import (
     RoomUpdate,
 )
 from tessera.api.schemas.teaching import (
+    EditConsequence,
+    FeatureCount,
     OfferingCreate,
     OfferingRead,
+    SessionEditReport,
     SessionRead,
     SessionTemplateCreate,
     SessionTemplateRead,
@@ -99,6 +108,7 @@ from tessera.api.schemas.timetables import (
 )
 
 __all__ = [
+    "AppliedConstraint",
     "AssignmentCreate",
     "AssignmentRead",
     "AssignmentUpdate",
@@ -119,6 +129,8 @@ __all__ = [
     "DepartmentCreate",
     "DepartmentRead",
     "DepartmentUpdate",
+    "EditConsequence",
+    "FeatureCount",
     "FeatureCreate",
     "FeatureRead",
     "FeatureUpdate",
@@ -137,6 +149,8 @@ __all__ = [
     "OfferingCreate",
     "OfferingRead",
     "Page",
+    "PatternShape",
+    "PlacedIn",
     "PreflightProblem",
     "PreflightReport",
     "ProgramCreate",
@@ -146,6 +160,8 @@ __all__ = [
     "RoomCreate",
     "RoomRead",
     "RoomUpdate",
+    "SessionEditReport",
+    "SessionInspection",
     "SessionRead",
     "SessionTemplateCreate",
     "SessionTemplateRead",

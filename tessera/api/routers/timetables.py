@@ -16,9 +16,12 @@ from fastapi.responses import StreamingResponse
 
 from tessera.api import targets
 from tessera.api.deps import Db
-from tessera.api.errors import problem_responses
+from tessera.api.errors import move_responses, problem_responses
 from tessera.api.routers._stubs import pending
+from tessera.api.routers.rules import constraint_read
+from tessera.api.routers.teaching import feature_counts, refs, session_read
 from tessera.api.schemas import (
+    AppliedConstraint,
     AssignmentCreate,
     AssignmentRead,
     AssignmentUpdate,
@@ -30,7 +33,11 @@ from tessera.api.schemas import (
     MoveCheck,
     MoveVerdict,
     Page,
+    PatternShape,
+    PlacedIn,
     Reference,
+    SessionInspection,
+    SessionRead,
     TimetableCreate,
     TimetableRead,
     TimetableUpdate,
@@ -39,20 +46,27 @@ from tessera.api.schemas import (
     Violation,
     ViolationReport,
 )
-from tessera.domain.ids import CourseId
+from tessera.domain import entities as d
+from tessera.domain.constraints import TargetKind
+from tessera.domain.ids import CourseId, SessionId
 from tessera.domain.timetable import Timetable, TimetableStatus
-from tessera.domain.validation import Placement, Snapshot, validate
-from tessera.domain.validation.violation import Violation as DomainViolation
-from tessera.export import grid
+from tessera.domain.validation import Placement, Report, Snapshot, validate
+from tessera.export import grid, inspection
 from tessera.repository import calendar as calendar_repo
+from tessera.repository import constraints as constraints_repo
+from tessera.repository import models as m
+from tessera.repository import placements as placements_repo
+from tessera.repository import sessions as sessions_repo
 from tessera.repository import snapshot as snapshot_repo
 from tessera.repository import timetables as timetables_repo
+from tessera.repository.errors import NotFoundError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 router = APIRouter(prefix="/api/v1", tags=["timetables"])
 ERRORS = problem_responses(404, 409, 422, 501)
+MOVE_ERRORS = move_responses(404, 409, 422)
 
 
 # -- timetables ----------------------------------------------------------------
@@ -194,7 +208,7 @@ def list_assignments(
     timetable = timetables_repo.get_timetable(db, timetable_id)
     term_id = int(timetable.term_id or 0)
     term = snapshot_repo.load(db, term_id, seed_timetable_id=timetable_id)
-    labels = targets.labels(db, term_id=term_id)
+    labels = targets.labels(db)
 
     wanted: set[int] | None = None
     for subject_id, kind in (
@@ -247,6 +261,26 @@ def _assignment(term: Snapshot, labels: grid.Labels, placement: Placement) -> As
     )
 
 
+def _placed(db: Db, session: SessionRead, placement: Placement) -> AssignmentRead:
+    """`_assignment` for one block that has already been read.
+
+    The list resolves names from the whole term because it is about to use most of them. For
+    one block that is thousands of rows to find five names, and the block's own read has four
+    of them already.
+    """
+    return AssignmentRead(
+        id=int(placement.assignment_id) if placement.assignment_id else 0,
+        session_id=session.id,
+        start_slot=int(placement.start_slot),
+        end_slot=int(placement.start_slot) + session.duration_slots,
+        room=refs(db, m.Room, frozenset({int(placement.room_id)}))[0],
+        is_pinned=placement.is_pinned,
+        course=session.course,
+        instructors=session.instructors,
+        attendees=session.attendees,
+    )
+
+
 def _reference(names: Mapping[int, str], subject_id: int, kind: str) -> Reference:
     return Reference(id=subject_id, name=names.get(subject_id, f"{kind} {subject_id}"))
 
@@ -280,10 +314,38 @@ def create_assignment(timetable_id: int, payload: AssignmentCreate) -> Assignmen
     pending("5.4")
 
 
-@router.patch("/assignments/{assignment_id}", response_model=AssignmentRead, responses=ERRORS)
-def update_assignment(assignment_id: int, payload: AssignmentUpdate) -> AssignmentRead:
-    """Where a drag lands, and where pinning is toggled."""
-    pending("5.4")
+@router.patch("/assignments/{assignment_id}", response_model=AssignmentRead, responses=MOVE_ERRORS)
+def update_assignment(assignment_id: int, payload: AssignmentUpdate, db: Db) -> AssignmentRead:
+    """Move a placed session, change its room, or pin it — in a draft (5.2 D3).
+
+    The one write path for a placement: the inspector calls it now, 5.4's drop will call it,
+    and 5.6 will wrap it in commands. **A move the validator refuses is refused** with a 409
+    whose `violations` are the validator's own, so a client repeats the engine's sentence and
+    never decides legality itself (#5). A move is judged before a pin is written, so a refused
+    request changes nothing.
+
+    No undo until 5.6: a move is reversed by moving it back.
+    """
+    changes = payload.model_dump(exclude_unset=True)
+    if "start_slot" in changes or "room_id" in changes:
+        placements_repo.move(
+            db, assignment_id, start_slot=payload.start_slot, room_id=payload.room_id
+        )
+    if payload.is_pinned is not None:
+        placements_repo.pin(db, assignment_id, pinned=payload.is_pinned)
+    moved = placements_repo.get(db, assignment_id)
+    block = sessions_repo.get_session(db, int(moved.session_id))
+    return _placed(
+        db,
+        session_read(db, block),
+        Placement(
+            session_id=moved.session_id,
+            start_slot=moved.start_slot,
+            room_id=moved.room_id,
+            assignment_id=moved.id,
+            is_pinned=moved.is_pinned,
+        ),
+    )
 
 
 @router.delete(
@@ -343,27 +405,117 @@ def list_violations(timetable_id: int, db: Db) -> ViolationReport:
     """
     timetable = timetables_repo.get_timetable(db, timetable_id)
     term = snapshot_repo.load(db, int(timetable.term_id or 0), seed_timetable_id=timetable_id)
-    found = validate(term)
+    return _report(timetable_id, validate(term))
+
+
+def _report(timetable_id: int, found: Report) -> ViolationReport:
+    """One validation, as `/violations` and the grid both send it — one shape, one fold."""
     return ViolationReport(
         timetable_id=timetable_id,
         is_feasible=found.is_feasible,
-        hard_violations=[_violation(one) for one in found.hard],
+        hard_violations=[Violation.of(one) for one in found.hard],
         penalty=found.penalty,
         penalty_breakdown=found.penalty_breakdown,
     )
 
 
-def _violation(found: DomainViolation) -> Violation:
-    return Violation(
-        rule=found.rule,
-        message=found.message,
-        session_id=int(found.session_id),
-        conflicting_session_id=(
-            int(found.conflicting_session_id) if found.conflicting_session_id else None
-        ),
-        conflicting_assignment_id=(
-            int(found.conflicting_assignment_id) if found.conflicting_assignment_id else None
-        ),
+# -- one block -----------------------------------------------------------------
+
+
+@router.get(
+    "/timetables/{timetable_id}/sessions/{session_id}",
+    response_model=SessionInspection,
+    responses=ERRORS,
+)
+def inspect_session(timetable_id: int, session_id: int, db: Db) -> SessionInspection:
+    """Everything the inspector shows about one block, in one request (5.2 D5).
+
+    The block's fields and how they differ from its pattern, where it sits, which timetables
+    an edit to it would reach, what is wrong around it, what it costs, and the rules that
+    apply to it. The reading itself is `tessera.export.inspection`; this adds what only the
+    database knows — names, the pattern, and the other timetables.
+
+    An unplaced session can be inspected: it has no placement and no marginal, and everything
+    else about it is still true. A session of another term is a 404, because it is not in this
+    timetable and never could be.
+    """
+    timetable = timetables_repo.get_timetable(db, timetable_id)
+    term_id = int(timetable.term_id or 0)
+    term = snapshot_repo.load(db, term_id, seed_timetable_id=timetable_id)
+    block = term.sessions.get(SessionId(session_id))
+    if block is None:
+        raise NotFoundError("session in this timetable's term", session_id)
+
+    seen = inspection.inspect(
+        term, SessionId(session_id), constraints_repo.list_constraints(db, term_id)
+    )
+    named = {
+        one.id
+        for applied in seen.applies
+        for one in applied.constraint.targets
+        if one.kind is TargetKind.SESSION
+    }
+    names = targets.target_names(
+        db,
+        term_id=term_id,
+        sessions=[term.sessions[one] for one in term.sessions if int(one) in named],
+    )
+    session = session_read(db, block)
+    pattern = _pattern(db, block)
+    placing = sessions_repo.placed_in(db, session_id)
+    refusal = sessions_repo.edit_refusal(placing)
+
+    return SessionInspection(
+        timetable_id=timetable_id,
+        session=session,
+        pattern=pattern,
+        diverges_in=[
+            field
+            for field in PATTERN_FIELDS
+            if pattern is not None and getattr(session, field) != getattr(pattern, field)
+        ],
+        placement=(_placed(db, session, seen.placement) if seen.placement is not None else None),
+        placed_in=[
+            PlacedIn(timetable=Reference(id=int(one.id or 0), name=one.name), status=one.status)
+            for one in placing
+        ],
+        editable=refusal is None,
+        not_editable_because=refusal,
+        hard_violations=[Violation.of(one) for one in seen.hard],
+        marginal=seen.marginal,
+        penalty=seen.penalty,
+        involved_in=[Violation.of(one) for one in seen.involved],
+        constraints=[
+            AppliedConstraint(
+                constraint=constraint_read(one.constraint, names),
+                because=one.because,
+                through=[
+                    _reference(names[TargetKind(one.because)], subject_id, one.because)
+                    for subject_id in one.through
+                ],
+            )
+            for one in seen.applies
+        ],
+    )
+
+
+#: The fields a session copies from its pattern and may then differ in, as both spell them.
+PATTERN_FIELDS = tuple(name for name in PatternShape.model_fields if name != "template_id")
+
+
+def _pattern(db: Db, block: d.Session) -> PatternShape | None:
+    """The pattern a session was generated from, in the shape the panel compares it with."""
+    if block.template_id is None:
+        return None
+    made_by = sessions_repo.get_template(db, int(block.template_id))
+    return PatternShape(
+        template_id=int(block.template_id),
+        kind=made_by.kind,
+        duration_slots=made_by.duration_slots,
+        instructors=refs(db, m.Instructor, made_by.instructor_ids),
+        required_features=refs(db, m.Feature, made_by.required_features),
+        required_counts=feature_counts(made_by.required_counts),
+        week_pattern=made_by.week_pattern,
     )
 
 
@@ -416,12 +568,13 @@ def grid_view(
     """
     timetable = timetables_repo.get_timetable(db, timetable_id)
     term = snapshot_repo.load(db, int(timetable.term_id or 0), seed_timetable_id=timetable_id)
-    broken = grid.broken_by_session(term)
+    found = validate(term)
+    broken = grid.broken_by_session(term, found)
     palette = grid.tints(term)
     by = grid.Pivot(pivot)
     wanted = {int(one) for one in subject_ids.split(",") if one.strip()}
 
-    labels = targets.labels(db, term_id=int(timetable.term_id or 0))
+    labels = targets.labels(db)
     # `weeks` for the whole pivot and `week` for a named subject, because they cost different
     # things: one pass over the placements for all of them, against a pass per subject. Asking
     # `weeks` for everything and filtering afterwards would do the work for a thousand
@@ -470,6 +623,7 @@ def grid_view(
         slots_per_day=term.grid.slots_per_day,
         break_slots=sorted(term.grid.break_slots),
         columns=columns,
+        report=_report(timetable_id, found),
         tints_reused=palette.reused,
     )
 

@@ -13,46 +13,11 @@ import pytest
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.domain import entities as d
-from tessera.repository import calendar as calendar_repo
 from tessera.repository import groups as groups_repo
 from tessera.repository import models as m
 from tessera.repository import sessions as repo
 from tessera.repository import structure as structure_repo
-from tessera.repository import teaching as teaching_repo
 from tessera.repository.errors import ConflictError, InvalidReferenceError, NotFoundError
-
-
-@pytest.fixture
-def offering_id(db: DbSession, institution: m.Institution, grid: m.TimeGrid) -> int:
-    term = calendar_repo.create_term(
-        db,
-        institution_id=institution.id,
-        time_grid_id=grid.id,
-        academic_year="2026-27",
-        name="Autumn",
-    )
-    course = teaching_repo.create_course(db, code="CS301", name="Operating Systems")
-    assert term.id is not None and course.id is not None
-    created = calendar_repo.create_offering(db, term_id=term.id, course_id=course.id)
-    assert created.id is not None
-    return int(created.id)
-
-
-@pytest.fixture
-def intake(db: DbSession) -> int:
-    created = groups_repo.create_group(db, name="2024 Intake", size=120)
-    assert created.id is not None
-    return int(created.id)
-
-
-@pytest.fixture
-def batches(db: DbSession, intake: int) -> list[int]:
-    ids = []
-    for name in ("A1", "A2", "A3"):
-        created = groups_repo.create_group(db, name=name, size=40, parent_id=intake)
-        assert created.id is not None
-        ids.append(int(created.id))
-    return ids
 
 
 def a_session(db: DbSession, offering_id: int, *, attendees: list[int], duration: int = 2) -> int:
@@ -323,23 +288,12 @@ class TestSessions:
         duration is copied into a session precisely so this is possible."""
         created = a_session(db, offering_id, attendees=[intake], duration=2)
 
-        updated = repo.update_session(db, created, changes={"duration_slots": 4})
+        edit = repo.update_session(db, created, changes={"duration_slots": 4})
 
-        assert updated.duration_slots == 4
-
-    def test_editing_is_refused_while_scheduled(
-        self, db: DbSession, offering_id: int, intake: int
-    ) -> None:
-        """Every editable field changes whether an existing placement is still legal —
-        a longer session may run through a break, a new feature may not be in the
-        assigned room. Silently invalidating a published timetable is the failure this
-        phase keeps guarding against.
-        """
-        created = a_session(db, offering_id, attendees=[intake])
-        schedule(db, created, status="published")
-
-        with pytest.raises(ConflictError, match="unschedule it before editing"):
-            repo.update_session(db, created, changes={"duration_slots": 4})
+        assert edit.session.duration_slots == 4
+        assert repo.get_session(db, created).duration_slots == 4
+        assert edit.committed
+        assert edit.consequences == (), "placed nowhere, so there is nothing to break"
 
     def test_editing_beyond_the_teaching_day_is_refused(
         self, db: DbSession, offering_id: int, intake: int

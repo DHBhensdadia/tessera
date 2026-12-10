@@ -16,8 +16,11 @@ So both read from here, and there is one wording.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from sqlalchemy.orm import Session as DbSession
 
+from tessera.domain import entities as d
 from tessera.domain.constraints import Constraint, TargetKind
 from tessera.export import grid
 from tessera.repository import calendar as calendar_repo
@@ -30,7 +33,9 @@ from tessera.repository import teaching as teaching_repo
 Names = dict[TargetKind, dict[int, str]]
 
 
-def target_names(db: DbSession, *, term_id: int | None = None) -> Names:
+def target_names(
+    db: DbSession, *, term_id: int | None = None, sessions: Iterable[d.Session] | None = None
+) -> Names:
     """Every targetable thing, by kind, so an id can be shown as a name.
 
     Loaded once per request rather than per constraint: a term with fifty rules would
@@ -39,6 +44,10 @@ def target_names(db: DbSession, *, term_id: int | None = None) -> Names:
     Sessions need a term and are skipped without one. They are the targets that most need
     naming — nobody chose "session 4" and nobody can recognise it — so a caller that has a
     term should pass it.
+
+    `sessions` narrows that to the ones a caller is going to name. Every session of a term is
+    5,000 rows at the ceiling, and reading them all to name the two in one rule was a sixth
+    of an inspection (5.2).
     """
     names: Names = {
         TargetKind.INSTRUCTOR: {int(x.id or 0): x.name for x in people_repo.list_instructors(db)},
@@ -49,7 +58,10 @@ def target_names(db: DbSession, *, term_id: int | None = None) -> Names:
         },
         TargetKind.SESSION: {},
     }
-    if term_id is not None:
+    if sessions is None:
+        sessions = sessions_repo.list_sessions(db, term_id=term_id) if term_id is not None else ()
+    named = list(sessions)
+    if term_id is not None and named:
         courses = {int(c.id or 0): c.code for c in teaching_repo.list_courses(db)}
         offerings = {
             int(o.id or 0): courses.get(int(o.course_id or 0), "?")
@@ -59,7 +71,7 @@ def target_names(db: DbSession, *, term_id: int | None = None) -> Names:
             int(s.id or 0): (
                 f"{offerings.get(int(s.offering_id or 0), '?')} {s.kind.value} {s.occurrence}"
             )
-            for s in sessions_repo.list_sessions(db, term_id=term_id)
+            for s in named
         }
     return names
 
@@ -78,7 +90,7 @@ def sentence(item: Constraint, names: Names) -> str:
     return item.describe(", ".join(named))
 
 
-def labels(db: DbSession, *, term_id: int | None = None) -> grid.Labels:
+def labels(db: DbSession) -> grid.Labels:
     """The four name maps a timetable grid needs, from the resolver that already had them.
 
     `tessera.export.grid` cannot look a name up — it is forbidden SQLAlchemy so that 6.2 can
@@ -86,7 +98,7 @@ def labels(db: DbSession, *, term_id: int | None = None) -> grid.Labels:
     are not among them: a grid names the *course* a block teaches, which is what appears on a
     printed timetable, and nobody recognises "session 41".
     """
-    names = target_names(db, term_id=term_id)
+    names = target_names(db)
     return grid.Labels(
         rooms=names[TargetKind.ROOM],
         instructors=names[TargetKind.INSTRUCTOR],

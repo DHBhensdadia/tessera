@@ -115,7 +115,7 @@ def constraint_catalogue() -> ConstraintCatalogue:
 def list_constraints(term_id: int, db: Db) -> Page[ConstraintRead]:
     # Names resolved once for the whole page, not once per rule.
     names = target_names(db, term_id=term_id)
-    items = [_constraint(x, names) for x in constraints_repo.list_constraints(db, term_id)]
+    items = [constraint_read(x, names) for x in constraints_repo.list_constraints(db, term_id)]
     return Page(items=items, total=len(items))
 
 
@@ -126,7 +126,7 @@ def list_constraints(term_id: int, db: Db) -> Page[ConstraintRead]:
     responses=ERRORS,
 )
 def create_constraint(term_id: int, payload: ConstraintCreate, db: Db) -> ConstraintRead:
-    return _constraint(
+    return constraint_read(
         constraints_repo.create_constraint(
             db,
             term_id,
@@ -153,7 +153,7 @@ def update_constraint(constraint_id: int, payload: ConstraintUpdate, db: Db) -> 
         changes["targets"] = _targets(payload.targets, payload.target_ids)
         changes.pop("target_ids", None)
     updated = constraints_repo.update_constraint(db, constraint_id, changes=changes)
-    return _constraint(updated, target_names(db, term_id=int(updated.term_id or 0)))
+    return constraint_read(updated, target_names(db, term_id=int(updated.term_id or 0)))
 
 
 @router.delete(
@@ -172,7 +172,7 @@ def _targets(
     return [ConstraintTarget(kind=TargetKind.SESSION, id=i) for i in target_ids or []]
 
 
-def _constraint(item: Constraint, names: Names) -> ConstraintRead:
+def constraint_read(item: Constraint, names: Names) -> ConstraintRead:
     """One constraint, with its targets named.
 
     `names` is required rather than optional. It was optional in spirit before — the
@@ -196,6 +196,7 @@ def _constraint(item: Constraint, names: Names) -> ConstraintRead:
         params=dict(item.params),
         enabled=item.enabled,
         summary=sentence(item, names),
+        inert=item.inert,
     )
 
 

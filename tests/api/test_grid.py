@@ -107,7 +107,7 @@ class TestTheyAgree:
 
         with session_factory(project)() as db:
             term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
-            labels = targets.labels(db, term_id=solvable.term_id)
+            labels = targets.labels(db)
             in_the_projection = {
                 (week.subject.id, block.session_id, block.start_slot)
                 for week in grid.weeks(term, labels, grid.Pivot.ROOM)
@@ -138,7 +138,7 @@ class TestTheyAgree:
 
         with session_factory(project)() as db:
             term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
-            labels = targets.labels(db, term_id=solvable.term_id)
+            labels = targets.labels(db)
             on_the_page = sorted(
                 (week.subject.id, block.session_id)
                 for week in grid.weeks(term, labels, grid.Pivot.ROOM)
@@ -233,11 +233,11 @@ class TestTheViolations:
 def _collide(project: Engine, timetable_id: int) -> tuple[int, int]:
     """Move one placement on top of another, and say which two sessions now clash.
 
-    Through the ORM rather than through a route, because `PATCH /assignments/{id}` is 5.4's and
-    the thing being tested is what the grid does with a timetable that is already broken. A
-    person gets here by dragging; a test has to get here somehow, and the alternative is a
-    suite that only ever sees timetables a solver produced — which is exactly why both of the
-    defects 5.1 fixed survived four phases.
+    Through the ORM rather than through a route, because `PATCH /assignments/{id}` refuses
+    exactly this, and the thing being tested is what the grid does with a timetable that is
+    already broken. A person gets here by editing a session; the alternative is a suite that
+    only ever sees timetables a solver produced — which is exactly why both of the defects 5.1
+    fixed survived four phases.
     """
     with session_factory(project)() as db:
         placed = list(
@@ -317,7 +317,7 @@ class TestATimetableWithAClashInIt:
 
         with session_factory(project)() as db:
             term = snapshot_repo.load(db, solvable.term_id, seed_timetable_id=solved)
-            labels = targets.labels(db, term_id=solvable.term_id)
+            labels = targets.labels(db)
             on_the_page = sorted(
                 (week.subject.id, block.session_id)
                 for week in grid.weeks(term, labels, grid.Pivot.ROOM)
