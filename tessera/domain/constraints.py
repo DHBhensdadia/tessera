@@ -458,6 +458,24 @@ class Constraint(BaseModel):
         """What a violation costs. Hard constraints are not costed — they are refused."""
         return 0 if self.is_hard else self.weight
 
+    @property
+    def inert(self) -> str | None:
+        """Why this rule can never fire, said plainly, or `None` when it can.
+
+        A rule *between* sessions needs two of them. One left naming a single session — its
+        partner was deleted when a pattern changed, and the deletion took that target with it
+        (5.2 D6) — is kept rather than deleted, because deleting somebody's rule as a side
+        effect of editing a pattern is data loss. Kept, it must not look healthy: the rules
+        screen and the inspector both show this sentence, and the evaluators already yield
+        nothing for it, so it costs nothing and blocks nothing.
+        """
+        if self.kind.scope is not ConstraintScope.TARGETED:
+            return None
+        named = len(self.target_ids)
+        if named >= 2:
+            return None
+        return f"names {named} session{'' if named == 1 else 's'}; needs at least 2"
+
 
 def default_constraints(term_id: TermId | None = None) -> list[Constraint]:
     """The preference set a new term starts with.

@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 
 from sqlalchemy import (
+    DDL,
     JSON,
     Boolean,
     CheckConstraint,
@@ -28,6 +29,7 @@ from sqlalchemy import (
     String,
     Table,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy.orm import (
@@ -486,6 +488,13 @@ class Session(Base):
     cannot express "an assignment's session and timetable belong to the same term", and
     that rule would rest on every caller remembering it. The composite key below keeps
     the copy honest.
+
+    **Ids are never reused** (``sqlite_autoincrement``). Without it SQLite hands the largest
+    deleted id to the next row, and sessions are deleted routinely — expansion reconciles,
+    a component is removed. A rule naming session 3 then named a *different* session 3
+    after the component was rebuilt, and nothing noticed (plan 5.2 §1d). Anything that
+    stores a session id outside a foreign key — a rule target, and in 5.6 an undo record —
+    relies on an id meaning one session for ever.
     """
 
     __tablename__ = "session"
@@ -497,6 +506,7 @@ class Session(Base):
             name="fk_session_offering_term",
         ),
         UniqueConstraint("id", "term_id", name="uq_session_id_term"),
+        {"sqlite_autoincrement": True},
     )
 
     offering_id: Mapped[int] = mapped_column(Integer, index=True)
@@ -652,3 +662,65 @@ class Command(Base):
     after: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# A deleted resource takes its rule targets with it
+# ---------------------------------------------------------------------------
+
+#: The table each kind of `constraint_target` row names. `mappers.TARGET_MODELS` says the same
+#: thing in terms of model classes for the write-time check; this is the database's half.
+TARGET_TABLES: dict[str, str] = {
+    "session": "session",
+    "instructor": "instructor",
+    "group": "student_group",
+    "room": "room",
+    "course": "course",
+}
+
+
+def rule_target_trigger(kind: str, table: str) -> str:
+    """The trigger that keeps rules about `table` honest when a row of it is deleted.
+
+    `constraint_target.target_id` has no foreign key (2.7b: no column can point at five
+    tables), so before 5.2 a deleted instructor, group, room, course or session left its rule
+    targets behind, and a later row reusing the id inherited them. Worse than dangling:
+    a rule narrowed to the only thing it named would, once that target row went, have
+    **no targets** — which means *everyone* for a preference, and is refused outright for a
+    hard or session rule, so the term would no longer load.
+
+    So the trigger does two things, in this order:
+
+    1. deletes every rule whose targets were **all** this row: it was about this one thing,
+       and that thing is gone. Keeping it would widen it or break the term;
+    2. deletes this row's target rows from every other rule, which is left narrower.
+
+    A trigger rather than repository code because sessions are also deleted by cascade —
+    removing an offering or a term — and a cascade runs no Python.
+
+    `IF NOT EXISTS` because `create_all` on a database that already has its tables is
+    otherwise a no-op, and a trigger that could not be made twice turned it into an error.
+    """
+    return f"""CREATE TRIGGER IF NOT EXISTS {table}_takes_its_rule_targets AFTER DELETE ON {table}
+BEGIN
+    DELETE FROM "constraint"
+    WHERE id IN (
+        SELECT constraint_id FROM constraint_target
+        WHERE target_kind = '{kind}' AND target_id = OLD.id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM constraint_target AS other
+        WHERE other.constraint_id = "constraint".id
+        AND NOT (other.target_kind = '{kind}' AND other.target_id = OLD.id)
+    );
+    DELETE FROM constraint_target WHERE target_kind = '{kind}' AND target_id = OLD.id;
+END"""
+
+
+for _kind, _table in TARGET_TABLES.items():
+    # SQLAlchemy ships `DDL.__init__` without annotations; the argument is a plain string.
+    event.listen(
+        Base.metadata,
+        "after_create",
+        DDL(rule_target_trigger(_kind, _table)),  # type: ignore[no-untyped-call]
+    )

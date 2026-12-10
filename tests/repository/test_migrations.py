@@ -280,3 +280,120 @@ def test_a_dangling_reference_fails_the_migration(database_url: str) -> None:
 
     with pytest.raises(RuntimeError, match="dangling"):
         command.upgrade(config, "head")
+
+
+# ---------------------------------------------------------------------------
+# 5.2: session ids are never reused, and deleted resources take their rule targets
+# ---------------------------------------------------------------------------
+
+BEFORE_5_2 = "a991295bbdf9"
+
+
+def _schema_alembic_cannot_compare(database_url: str) -> dict[str, str]:
+    """Triggers, and whether `session` reuses ids. `compare_metadata` sees neither: a model
+    and a migration could disagree about both and the drift test above would pass."""
+    found = dict(
+        rows(database_url, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[arg-type]
+    )
+    (session_sql,) = rows(
+        database_url, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session'"
+    )[0]
+    found["session reuses ids"] = "no" if "AUTOINCREMENT" in str(session_sql) else "yes"
+    return {name: " ".join(str(sql).split()) for name, sql in found.items()}
+
+
+def test_triggers_and_autoincrement_have_not_drifted(database_url: str, tmp_path: Path) -> None:
+    command.upgrade(alembic_config(database_url), "head")
+    from_models = f"sqlite:///{tmp_path / 'from-models.tessera'}"
+    engine = create_engine(from_models)
+    try:
+        Base.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+
+    migrated = _schema_alembic_cannot_compare(database_url)
+    assert migrated == _schema_alembic_cannot_compare(from_models)
+    assert migrated["session reuses ids"] == "no"
+    assert {name for name in migrated if name.endswith("_takes_its_rule_targets")} == {
+        "session_takes_its_rule_targets",
+        "instructor_takes_its_rule_targets",
+        "student_group_takes_its_rule_targets",
+        "room_takes_its_rule_targets",
+        "course_takes_its_rule_targets",
+    }
+
+
+def _at_5_2s_predecessor(database_url: str, *extra: str) -> Config:
+    config = seeded_at_previous_revision(database_url)
+    command.upgrade(config, BEFORE_5_2)
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            for statement in extra:
+                connection.execute(text(statement))
+    finally:
+        engine.dispose()
+    return config
+
+
+def test_the_rebuilt_session_table_keeps_every_row_and_every_child(database_url: str) -> None:
+    config = _at_5_2s_predecessor(database_url)
+    before = rows(database_url, "SELECT * FROM session")
+    command.upgrade(config, "head")
+
+    assert rows(database_url, "SELECT * FROM session") == before
+    assert rows(database_url, "SELECT session_id, feature_id FROM session_feature") == [(1, 1)]
+    assert rows(database_url, "SELECT target_kind, target_id FROM constraint_target") == [
+        ("session", 1)
+    ]
+
+
+def test_after_upgrade_a_deleted_session_id_is_not_handed_out_again(database_url: str) -> None:
+    command.upgrade(_at_5_2s_predecessor(database_url), "head")
+    insert = (
+        "INSERT INTO session (offering_id, term_id, template_id, kind, duration_slots,"
+        " occurrence) VALUES (1, 1, 1, 'lab', 2, 1)"
+    )
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            first = connection.execute(text(insert)).lastrowid
+            connection.execute(text("DELETE FROM session WHERE id = :id"), {"id": first})
+            second = connection.execute(text(insert)).lastrowid
+    finally:
+        engine.dispose()
+
+    assert first == 2
+    assert second == 3, "the id of a deleted session was given to the next one"
+
+
+def test_rules_already_about_nothing_are_repaired(database_url: str) -> None:
+    """Rule 1 names session 1, which exists, and instructor 99, which does not: it keeps the
+    session. Rule 2 names only instructor 99: it was about nothing that exists, and goes."""
+    config = _at_5_2s_predecessor(
+        database_url,
+        "INSERT INTO constraint_target (constraint_id, target_kind, target_id)"
+        " VALUES (1, 'instructor', 99)",
+        'INSERT INTO "constraint" (id, term_id, kind, is_hard, weight, params, enabled)'
+        " VALUES (2, 1, 'limit_consecutive_slots', 0, 1, '{\"slots\": 3}', 1)",
+        "INSERT INTO constraint_target (constraint_id, target_kind, target_id)"
+        " VALUES (2, 'instructor', 99)",
+    )
+    command.upgrade(config, "head")
+
+    assert rows(database_url, 'SELECT id FROM "constraint"') == [(1,)]
+    assert rows(
+        database_url, "SELECT constraint_id, target_kind, target_id FROM constraint_target"
+    ) == [(1, "session", 1)]
+
+
+def test_5_2_rolls_back_and_forward_with_rows_present(database_url: str) -> None:
+    config = _at_5_2s_predecessor(database_url)
+    command.upgrade(config, "head")
+    command.downgrade(config, BEFORE_5_2)
+
+    assert rows(database_url, "SELECT name FROM sqlite_master WHERE type = 'trigger'") == []
+    assert rows(database_url, "SELECT id, kind FROM session") == [(1, "lab")]
+
+    command.upgrade(config, "head")
+    assert _schema_alembic_cannot_compare(database_url)["session reuses ids"] == "no"

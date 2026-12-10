@@ -13,6 +13,9 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.domain import entities as d
+from tessera.domain.ids import RoomId, SessionId
+from tessera.domain.timetable import Assignment
+from tessera.domain.validation import validate
 from tessera.repository import calendar as calendar_repo
 from tessera.repository import constraints as constraints_repo
 from tessera.repository import expansion
@@ -20,8 +23,10 @@ from tessera.repository import groups as groups_repo
 from tessera.repository import models as m
 from tessera.repository import people as people_repo
 from tessera.repository import sessions as sessions_repo
+from tessera.repository import snapshot as snapshot_repo
 from tessera.repository import structure as structure_repo
 from tessera.repository import teaching as teaching_repo
+from tessera.repository import timetables as timetables_repo
 
 
 @dataclass(frozen=True)
@@ -171,3 +176,28 @@ def refuted_term(db: DbSession, institution: m.Institution, grid: m.TimeGrid) ->
         group_id=int(group.id),
         instructor_id=int(instructor.id),
     )
+
+
+def a_draft(db: DbSession, term: Term, *starts: int, name: str = "Draft") -> int:
+    """A timetable placing the term's sessions at these slots, in order, in the first room."""
+    made = timetables_repo.record(
+        db,
+        term_id=term.term_id,
+        name=name,
+        placements=[
+            Assignment(
+                session_id=SessionId(session_id),
+                start_slot=start,
+                room_id=RoomId(term.room_ids[0]),
+            )
+            for session_id, start in zip(term.session_ids, starts, strict=False)
+        ],
+    )
+    assert made.id is not None
+    return int(made.id)
+
+
+def hard_now(db: DbSession, term: Term, timetable_id: int) -> list[str]:
+    """The hard rules a stored timetable breaks, by the validator's reading of it now."""
+    found = validate(snapshot_repo.load(db, term.term_id, seed_timetable_id=timetable_id))
+    return [v.rule for v in found.hard]
