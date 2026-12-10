@@ -30,6 +30,10 @@ import SwiftUI
 enum Frames {
     enum Verb: String, CaseIterable {
         case scroll, zoom, select, subject
+        /// Select three blocks a second rather than sixty. `select` is harsher on the grid and,
+        /// because a selection must rest before it is asked about, never fills the panel; this
+        /// is the pace at which it fills every time.
+        case browse
     }
 
     /// The verbs asked for, or nil when the flag is absent.
@@ -43,6 +47,13 @@ enum Frames {
         return verbs.isEmpty ? nil : verbs
     }
 
+    /// `--inspect`: run the verbs with the inspector open on a block.
+    ///
+    /// Its own flag rather than a verb because it is not a thing to do but a state to do the
+    /// others in — and the one NFR-5 could be lost to, since every selection change now fills
+    /// a panel as well as drawing a ring.
+    static var inspects: Bool { requested != nil && CommandLine.arguments.contains("--inspect") }
+
     /// How many intervals each verb is measured over, after the first ten are discarded.
     static let frames = 600
 
@@ -52,9 +63,22 @@ enum Frames {
     static func run(
         _ verbs: [Verb],
         store: TimetableStore,
+        inspector: SessionInspector?,
         selection: Binding<WeekBlock.ID?>,
-        zoom: Binding<WeekGrid.Zoom>
+        zoom: Binding<WeekGrid.Zoom>,
+        isInspecting: Binding<Bool>
     ) async {
+        // An application nobody is looking at is slowed down, and on a machine left alone to
+        // measure nobody is. What is being measured is this application, not the nap.
+        let awake = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "measuring frames"
+        )
+        defer { ProcessInfo.processInfo.endActivity(awake) }
+
+        // Put back at the end: whether the panel is open is remembered, and a measurement is
+        // not somebody opening it.
+        let wasInspecting = isInspecting.wrappedValue
+        isInspecting.wrappedValue = inspector != nil
         // Let the window settle: the first frames after a screen appears are layout, not the
         // verb being measured.
         try? await Task.sleep(for: .seconds(1))
@@ -71,11 +95,18 @@ enum Frames {
         say("frames: \(window.frame.width)×\(window.frame.height) window on a \(hertz) Hz display, "
             + "\(store.pivot.rawValue) pivot, \(store.subjects.count) subjects, "
             + "\(store.blocks.count) blocks in \(store.current?.name ?? "—")")
+        if inspector != nil { say("frames: with the inspector open on a block") }
         say("frames: main-thread service intervals under a synthetic drive, one change per frame")
         say(String(format: "%-8@ %7@ %8@ %8@ %8@ %8@ %6@", "verb" as NSString, "frames" as NSString,
                    "fps" as NSString, "p50" as NSString, "p99" as NSString, "worst" as NSString, "late" as NSString))
 
         for verb in verbs {
+            if let inspector {
+                // Filled in before the clock starts, so scroll and zoom are measured beside a
+                // full panel; `select` then empties and refills it on every frame.
+                selection.wrappedValue = store.blocks.first?.id
+                await settled(inspector, on: selection.wrappedValue)
+            }
             let drive = driver(for: verb, store: store, selection: selection, zoom: zoom, window: window)
             let intervals = await measure(on: host, drive: drive)
             say(report(verb.rawValue, intervals))
@@ -94,7 +125,46 @@ enum Frames {
             say(String(format: "pivot    %@ in %.1f ms (%d subjects)", pivot.rawValue as NSString,
                        elapsed / .milliseconds(1), store.subjects.count))
         }
+
+        if let inspector { await latencies(store: store, inspector: inspector) }
+        isInspecting.wrappedValue = wasInspecting
         NSApplication.shared.terminate(nil)
+    }
+
+    /// Until the panel shows this session, or five seconds have passed.
+    private static func settled(_ inspector: SessionInspector, on session: WeekBlock.ID?) async {
+        for _ in 0..<100 {
+            if inspector.inspection?.session.id == session { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// Ten inspections and ten refreshes, round trip and decode: what a person waits for after
+    /// selecting a block, and after editing one.
+    private static func latencies(store: TimetableStore, inspector: SessionInspector) async {
+        let clock = ContinuousClock()
+        var read: [Double] = []
+        var refreshed: [Double] = []
+        for block in store.blocks.prefix(10) {
+            // Let go first, so each is an answer rather than the one already held.
+            await inspector.inspect(nil)
+            let started = clock.now
+            await inspector.inspect(block.id)
+            read.append((clock.now - started) / .milliseconds(1) - SessionInspector.settling / .milliseconds(1))
+        }
+        for _ in 0..<10 {
+            let started = clock.now
+            async let grid: Void = store.refresh()
+            async let panel: Void = inspector.reread()
+            _ = await (grid, panel)
+            refreshed.append((clock.now - started) / .milliseconds(1))
+        }
+        for (name, times) in [("inspect", read), ("refresh", refreshed)] where !times.isEmpty {
+            let sorted = times.sorted()
+            say(String(format: "%-8@ median %.0f ms, worst %.0f ms (of %d)", name as NSString,
+                       sorted[sorted.count / 2], sorted.last ?? 0, sorted.count))
+        }
     }
 
     /// What changes on each frame.
@@ -134,6 +204,12 @@ enum Frames {
                 let ids = store.blocks.map(\.id)
                 guard !ids.isEmpty else { return }
                 selection.wrappedValue = ids[frame % ids.count]
+            }
+        case .browse:
+            return { frame in
+                let ids = store.blocks.map(\.id)
+                guard !ids.isEmpty, frame.isMultiple(of: 20) else { return }
+                selection.wrappedValue = ids[(frame / 20) % ids.count]
             }
         case .subject:
             let taught = store.subjects.filter { $0.blocks > 0 }.map(\.id)

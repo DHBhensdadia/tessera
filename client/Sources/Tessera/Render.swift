@@ -164,7 +164,27 @@ enum Render {
             if let name = value(after: "--subject"), let subject = store.subjects.first(where: { $0.name == name }) {
                 store.select(subject: subject.id)
             }
-            return AnyView(TimetableScreen(loaded: store, appearance: appearance))
+            guard let wanted = value(after: "--inspect").flatMap(Int.init) else {
+                return AnyView(TimetableScreen(loaded: store, appearance: appearance))
+            }
+            // On a week that has the block in it, unless one was named: the panel describes what
+            // is selected, and a selection nobody can see is a picture of a bug.
+            if value(after: "--subject") == nil,
+               let home = store.columns.first(where: { ($0.cells ?? []).contains { $0.session_id == wanted } }) {
+                store.select(subject: home.subject.id)
+            }
+            let inspector = SessionInspector(
+                connection: connection, timetable: candidate.id, term: candidate.term_id
+            )
+            await inspector.inspect(wanted)
+            await inspector.loadChoices()
+            guard inspector.inspection != nil else {
+                say("render: session \(wanted) was not inspected — \(inspector.notice ?? "no answer")")
+                return nil
+            }
+            return AnyView(TimetableScreen(
+                loaded: store, inspecting: inspector, selection: wanted, appearance: appearance
+            ))
         default:
             return nil
         }

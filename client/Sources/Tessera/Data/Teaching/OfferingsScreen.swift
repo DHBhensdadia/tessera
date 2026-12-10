@@ -18,10 +18,13 @@ struct OfferingsScreen: View {
 
     @State private var store: OfferingStore
 
-    init(connection: EngineConnection, term: Int?, appearance: Appearance) {
+    /// - Parameter opening: the offering to open on, when somebody came here to see one.
+    init(connection: EngineConnection, term: Int?, opening: Int? = nil, appearance: Appearance) {
         self.term = term
         self.appearance = appearance
-        _store = State(initialValue: OfferingStore(connection: connection))
+        let store = OfferingStore(connection: connection)
+        store.selection = opening
+        _store = State(initialValue: store)
     }
 
     var body: some View {
@@ -196,7 +199,8 @@ final class OfferingStore {
                     )
                 )
             }
-            if selection == nil { selection = offerings.first?.id }
+            // Nothing chosen, or something chosen that this term does not have.
+            if !offerings.contains(where: { $0.id == selection }) { selection = offerings.first?.id }
         } catch {
             notice = EngineFailure.unwrap(error).message
         }

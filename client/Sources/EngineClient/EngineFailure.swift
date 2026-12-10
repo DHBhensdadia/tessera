@@ -34,12 +34,31 @@ public enum EngineFailure: Error, Sendable {
         /// Which field, when the engine knows. Empty for failures that are not about a
         /// field, which is most of them.
         public let fields: [FieldProblem]
+        /// What the validator found, when the refusal is a move it would not allow. All of
+        /// them: `detail` is the first one's sentence, and a move can break three rules.
+        public let violations: [Violation]
 
-        public init(status: Int, title: String, detail: String, fields: [FieldProblem]) {
+        public init(
+            status: Int, title: String, detail: String,
+            fields: [FieldProblem], violations: [Violation] = []
+        ) {
             self.status = status
             self.title = title
             self.detail = detail
             self.fields = fields
+            self.violations = violations
+        }
+    }
+
+    /// One hard rule a refused move would have broken, in the validator's own sentence.
+    public struct Violation: Sendable, Hashable {
+        public let message: String
+        /// The session on the other side of a clash, when there is one.
+        public let conflictingSession: Int?
+
+        public init(message: String, conflictingSession: Int? = nil) {
+            self.message = message
+            self.conflictingSession = conflictingSession
         }
     }
 

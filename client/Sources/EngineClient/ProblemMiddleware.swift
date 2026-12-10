@@ -79,6 +79,12 @@ enum Problems {
         let title: String?
         let detail: String?
         let errors: [Detail]?
+        /// Only on a refused move (`MoveRefused`), and absent everywhere else.
+        struct Breach: Decodable {
+            let message: String?
+            let conflicting_session_id: Int?
+        }
+        let violations: [Breach]?
     }
 
     /// Falls back to the HTTP status rather than failing.
@@ -101,6 +107,9 @@ enum Problems {
                     message: message,
                     hint: detail.hint ?? ""
                 )
+            },
+            violations: (wire.violations ?? []).compactMap { breach in
+                breach.message.map { .init(message: $0, conflictingSession: breach.conflicting_session_id) }
             }
         )
     }

@@ -46,8 +46,12 @@ struct ProjectWindow: View {
     @AppStorage private var storedTimetable: Int
     /// The week's row height, remembered per project like the destination (D10).
     @AppStorage private var storedZoom: Double
+    /// Whether the timetable's inspector is open, remembered the same way (5.2 D7).
+    @AppStorage private var isInspecting: Bool
 
     @State private var summary = ProjectSummary()
+    /// The offering a block's panel asked to see, for the offerings screen to open on.
+    @State private var openingOffering: Int?
     @State private var importing: ImportRequest?
 
     /// Whether anybody asked for this project, resolved once the view is on screen.
@@ -68,6 +72,7 @@ struct ProjectWindow: View {
         _isSidebarVisible = AppStorage(wrappedValue: true, "sidebar:\(key)")
         _storedTimetable = AppStorage(wrappedValue: 0, "timetable:\(key)")
         _storedZoom = AppStorage(wrappedValue: Double(WeekGrid.Zoom.standard.rowHeight), "zoom:\(key)")
+        _isInspecting = AppStorage(wrappedValue: false, "inspector:\(key)")
     }
 
     private var zoom: Binding<WeekGrid.Zoom> {
@@ -259,6 +264,7 @@ struct ProjectWindow: View {
                         OfferingsScreen(
                             connection: connection,
                             term: summary.selectedTerm?.id,
+                            opening: openingOffering,
                             appearance: appearance
                         )
                         .id(summary.selectedTerm?.id ?? 0)
@@ -297,7 +303,10 @@ struct ProjectWindow: View {
                         connection: EngineConnection(port: running.port, token: running.token),
                         timetable: timetable,
                         zoom: zoom,
-                        appearance: appearance
+                        isInspecting: $isInspecting,
+                        appearance: appearance,
+                        go: leaveTimetable,
+                        scored: { summary.note(score: $0, of: timetable.id) }
                     )
                     .id(timetable.id)
                 } else {
@@ -335,6 +344,17 @@ struct ProjectWindow: View {
                     .fill(appearance.swiftUI(LineRole.border))
                     .frame(width: 1)
             }
+        }
+    }
+
+    /// Go where a block's panel points: the pattern it came from, or the rules about it.
+    private func leaveTimetable(for place: InspectorPanel.Going) {
+        switch place {
+        case .pattern(let offering):
+            openingOffering = offering
+            destination.wrappedValue = .offerings
+        case .rules:
+            destination.wrappedValue = .constraints
         }
     }
 

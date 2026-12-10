@@ -57,7 +57,10 @@ struct ProjectSidebar: View {
     private func candidateRows(_ candidates: [ProjectSummary.Timetable]) -> some View {
         let open = selection == .timetables ? ProjectSummary.timetable(chosenTimetable, among: candidates) : nil
         return ForEach(candidates, id: \.id) { candidate in
-            TimetableItem(timetable: candidate, isSelected: candidate.id == open?.id, appearance: appearance) {
+            TimetableItem(
+                timetable: candidate, score: summary.score(of: candidate),
+                isSelected: candidate.id == open?.id, appearance: appearance
+            ) {
                 chooseTimetable(candidate.id)
                 selection = .timetables
             }
@@ -125,6 +128,7 @@ struct SidebarItem: View {
 /// One timetable in the navigator: its name, its score, and whether it is short of sessions.
 struct TimetableItem: View {
     let timetable: ProjectSummary.Timetable
+    let score: Int?
     let isSelected: Bool
     let appearance: Appearance
     let select: () -> Void
@@ -150,7 +154,7 @@ struct TimetableItem: View {
                     .foregroundStyle(appearance.swiftUI(TextRole.critical))
                     .help("\(unplaced) session\(unplaced == 1 ? "" : "s") not placed")
             }
-            Text(timetable.penalty.map { "\($0)" } ?? "—")
+            Text(score.map { "\($0)" } ?? "—")
                 .font(Typography.data.font)
                 .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
         }
@@ -174,7 +178,7 @@ struct TimetableItem: View {
 
     private var spoken: String {
         var words = [timetable.name, timetable.status.rawValue]
-        words.append(timetable.penalty.map { "penalty \($0)" } ?? "not scored")
+        words.append(score.map { "penalty \($0)" } ?? "not scored")
         if unplaced > 0 { words.append("\(unplaced) unplaced") }
         return words.joined(separator: ", ")
     }

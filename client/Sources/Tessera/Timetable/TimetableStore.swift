@@ -16,14 +16,16 @@ import Observation
 /// **Changing pivot keeps the old grid on screen until the new one has arrived.** A grid
 /// that empties itself while loading reads as a timetable that lost its contents.
 ///
-/// **The violation count is the validator's**, read from `/violations`, not the solver's
-/// claim about its own answer — the console's rule since 4.8, because two readings of one
-/// timetable that agree are evidence and one reading is not.
+/// **The violation count is the validator's**, not the solver's claim about its own answer —
+/// the console's rule since 4.8, because two readings of one timetable that agree are evidence
+/// and one reading is not. It arrives with the grid, which the engine could not draw without
+/// judging the timetable anyway (5.2 D9): asking for it separately ran the validator twice for
+/// one picture, about 450 ms of it at the ceiling, after every edit.
 @Observable
 @MainActor
 final class TimetableStore {
     typealias Candidate = Components.Schemas.TimetableRead
-    typealias Report = Components.Schemas.ViolationReport
+    typealias Report = Components.Schemas.GridView.reportPayload
 
     /// The three documents a timetabling committee produces.
     enum Pivot: String, CaseIterable, Identifiable, Sendable {
@@ -77,7 +79,7 @@ final class TimetableStore {
         }
     }
 
-    private let connection: EngineConnection
+    let connection: EngineConnection
     let timetable: Candidate
 
     private(set) var week: Week?
@@ -101,6 +103,12 @@ final class TimetableStore {
     /// group you were reading rather than to the first one again.
     private var chosen: [Pivot: Int] = [:]
 
+    /// The pivot last asked for, which is not the one on screen while a request is out.
+    private var wanted: Pivot = .group
+    /// How many times the timetable has changed under this store. A grid asked for before a
+    /// change and answered after it is a picture of something that is no longer true.
+    private var changes = 0
+
     init(connection: EngineConnection, timetable: Candidate) {
         self.connection = connection
         self.timetable = timetable
@@ -108,23 +116,19 @@ final class TimetableStore {
 
     // MARK: - Loading
 
-    /// The week's shape, the validator's report and the first pivot.
+    /// The week's shape and the first pivot, which brings the validator's report with it.
     ///
-    /// The three are independent, so they are asked for together: the screen can draw as soon
-    /// as all three are here, and the slowest of them — the grid, at the ceiling — is not
-    /// queued behind the others.
+    /// Asked for together, because neither needs the other: the screen can draw as soon as
+    /// both are here, and the slower — the grid, at the ceiling — is not queued behind the
+    /// week's two small requests.
     func load() async {
         isLoading = true
         defer { isLoading = false }
         do {
             async let shape = TeachingWeek.load(connection, term: timetable.term_id)
-            async let reading = connection.run { [id = timetable.id] in
-                try await $0.listViolations(path: .init(timetable_id: id)).ok.body.json
-            }
             async let pivoted = fetch(pivot)
-            let (week, report, grid) = try await (shape, reading, pivoted)
+            let (week, grid) = try await (shape, pivoted)
             self.week = week
-            self.report = report
             show(grid, as: pivot)
         } catch {
             notice = EngineFailure.unwrap(error).message
@@ -135,14 +139,41 @@ final class TimetableStore {
     /// last chosen in that pivot, or to the first with teaching in it.
     func select(_ pivot: Pivot) async {
         guard pivot != self.pivot || columns.isEmpty else { return }
+        wanted = pivot
         isLoading = true
         defer { isLoading = false }
         do {
-            show(try await fetch(pivot), as: pivot)
+            try await read(pivot)
         } catch {
             // The grid already on screen stays. It is still a true picture of the pivot it
             // says it is; a notice says why the new one did not arrive.
+            wanted = self.pivot
             notice = EngineFailure.unwrap(error).message
+        }
+    }
+
+    /// Read the pivot on screen again, because the timetable has changed.
+    ///
+    /// The whole pivot rather than the block that was edited: moving one session can break or
+    /// mend its clash partner, which is another block and may be another subject's week. The
+    /// old grid stays up until the new one lands.
+    func refresh() async {
+        changes += 1
+        do {
+            try await read(wanted)
+        } catch {
+            notice = EngineFailure.unwrap(error).message
+        }
+    }
+
+    /// Fetch a pivot and show it — unless, by the time it arrives, it is not the pivot wanted
+    /// or not the timetable it was read from.
+    private func read(_ pivot: Pivot) async throws {
+        while true {
+            let asked = changes
+            let grid = try await fetch(pivot)
+            guard pivot == wanted else { return }
+            if asked == changes { return show(grid, as: pivot) }
         }
     }
 
@@ -166,7 +197,9 @@ final class TimetableStore {
     /// while cycling subjects, and computing them here made it none (5.1 part 3).
     private func show(_ grid: Components.Schemas.GridView, as pivot: Pivot) {
         self.pivot = pivot
+        report = grid.report
         columns = grid.columns ?? []
+        placed = Self.placed(in: columns)
         tintsReused = grid.tints_reused ?? 0
         subjects = columns.map { Self.subject($0, in: pivot) }
         violationsNotDrawn = Self.notDrawn(report, in: columns)
@@ -199,6 +232,29 @@ final class TimetableStore {
     }
 
     var current: Subject? { subjects.first { $0.id == subject } }
+
+    /// Every session in the pivot, by id, for naming the other side of a clash. The engine's
+    /// sentence says *session 4*, and a person has never seen a session's number.
+    private var placed: [Int: Components.Schemas.GridCell] = [:]
+
+    private static func placed(in columns: [Components.Schemas.GridColumn]) -> [Int: Components.Schemas.GridCell] {
+        var found: [Int: Components.Schemas.GridCell] = [:]
+        for column in columns {
+            for cell in column.cells ?? [] { found[cell.session_id] = cell }
+        }
+        return found
+    }
+
+    /// A session the way somebody reading the screen would say it: *MA102 lecture, Mon 09:00,
+    /// LH-101*. Nil when this pivot draws it on nobody's week.
+    func name(ofSession id: Int) -> String? {
+        guard let cell = placed[id] else { return nil }
+        let what = [cell.label, cell.kind ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        let when = week.map {
+            "\($0.name(ofDay: $0.day(of: cell.start_slot))) \($0.label(forSlotOfDay: $0.slotOfDay(cell.start_slot)))"
+        }
+        return [what, when, cell.room?.name].compactMap { $0 }.joined(separator: ", ")
+    }
 
     private var column: Components.Schemas.GridColumn? {
         columns.first { $0.subject.id == subject }

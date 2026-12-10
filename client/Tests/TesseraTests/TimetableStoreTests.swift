@@ -16,6 +16,12 @@ final class StubEngine: URLProtocol {
     struct Book {
         var routes: [String: (status: Int, body: Data)] = [:]
         var asked: [String] = []
+        /// What was sent with each request that sent anything, as JSON.
+        var sent: [String: String] = [:]
+        /// Answers that replace others once a request has been made: what is true after an edit.
+        var after: [String: [String: (status: Int, body: Data)]] = [:]
+        /// How long to sit on an answer, for tests about one overtaking another.
+        var delays: [String: TimeInterval] = [:]
     }
 
     /// One book per stub, keyed by a header its session sends, so tests that each serve their
@@ -31,9 +37,25 @@ final class StubEngine: URLProtocol {
 
         var asked: [String] { StubEngine.books.withLock { $0[id]?.asked ?? [] } }
 
+        /// The body of the last request to this route, decoded.
+        func sent(_ key: String) -> [String: Any]? {
+            StubEngine.books.withLock { $0[id]?.sent[key] }
+                .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        }
+
         func answer(_ routes: [String: (Int, Any)]) {
             let encoded = StubEngine.encode(routes)
             StubEngine.books.withLock { $0[id, default: Book()].routes = encoded }
+        }
+
+        /// Answer these differently once `key` has been asked — as an engine that was edited does.
+        func after(_ key: String, _ routes: [String: (Int, Any)]) {
+            let encoded = StubEngine.encode(routes)
+            StubEngine.books.withLock { $0[id, default: Book()].after[key] = encoded }
+        }
+
+        func delay(_ key: String, by seconds: TimeInterval) {
+            StubEngine.books.withLock { $0[id, default: Book()].delays[key] = seconds }
         }
     }
 
@@ -56,12 +78,21 @@ final class StubEngine: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
-        let key = url.path + (url.query.map { "?" + $0 } ?? "")
+        let method = request.httpMethod ?? "GET"
+        // A read is named by its path; anything that writes says how.
+        let key = (method == "GET" ? "" : method + " ") + url.path + (url.query.map { "?" + $0 } ?? "")
         let id = request.value(forHTTPHeaderField: Self.header) ?? ""
-        let found = Self.books.withLock { books -> (status: Int, body: Data)? in
-            books[id, default: Book()].asked.append(key)
-            return books[id]?.routes[key]
+        let sent = Self.body(of: request)
+        let (found, delay) = Self.books.withLock { books -> ((status: Int, body: Data)?, TimeInterval) in
+            var book = books[id, default: Book()]
+            book.asked.append(key)
+            if let sent { book.sent[key] = sent }
+            let found = book.routes[key]
+            if let after = book.after[key] { book.routes.merge(after) { $1 } }
+            books[id] = book
+            return (found, book.delays[key] ?? 0)
         }
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         let (status, body) = found ?? (404, Data(#"{"title":"Not Found","status":404}"#.utf8))
         let response = HTTPURLResponse(
             url: url, statusCode: status, httpVersion: "HTTP/1.1",
@@ -73,6 +104,19 @@ final class StubEngine: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    private static func body(of request: URLRequest) -> String? {
+        if let data = request.httpBody { return String(decoding: data, as: UTF8.self) }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            data.append(contentsOf: buffer[..<count])
+        }
+        return data.isEmpty ? nil : String(decoding: data, as: UTF8.self)
+    }
 }
 
 /// A small term with every case the screen has to get right in it.
@@ -97,10 +141,10 @@ enum TimetableFixture {
         ["subject": ["id": id, "name": name], "cells": cells, "clashes": clashes, "tint_repeats": 0]
     }
 
-    static func grid(_ pivot: String, _ columns: [[String: Any]]) -> [String: Any] {
+    static func grid(_ pivot: String, _ columns: [[String: Any]], report: [String: Any] = report) -> [String: Any] {
         [
             "timetable_id": timetableID, "pivot": pivot, "days": 5, "slots_per_day": 8,
-            "break_slots": [4], "columns": columns, "tints_reused": 0,
+            "break_slots": [4], "columns": columns, "tints_reused": 0, "report": report,
         ]
     }
 
@@ -152,7 +196,6 @@ enum TimetableFixture {
                 "id": 1, "name": "Standard", "days": 5, "slots_per_day": 8, "slot_minutes": 60,
                 "day_start_minute": 540, "break_slots": [4],
             ]),
-            "/api/v1/timetables/7/violations": (200, report),
             "/api/v1/timetables/7/grid?pivot=group": (200, groups),
             "/api/v1/timetables/7/grid?pivot=instructor": (200, instructors),
             "/api/v1/timetables/7/grid?pivot=room": (200, rooms),
@@ -216,19 +259,99 @@ struct TimetableStoreTests {
                 "a subject switch asked the engine: \(engine.asked.dropFirst(before))")
     }
 
-    @Test func openingCostsFourRequestsAndAPivotCostsOne() async {
+    /// Three, and none of them `/violations`: the grid carries the report it was drawn from,
+    /// and asking for it again runs the validator twice for one picture (5.2 D9).
+    @Test func openingCostsThreeRequestsAndAPivotCostsOne() async {
         let (store, engine) = await loaded()
-        // The term, its grid, the violations and the first pivot.
         #expect(engine.asked.sorted() == [
-            "/api/v1/terms/1", "/api/v1/time-grids/1",
-            "/api/v1/timetables/7/grid?pivot=group", "/api/v1/timetables/7/violations",
+            "/api/v1/terms/1", "/api/v1/time-grids/1", "/api/v1/timetables/7/grid?pivot=group",
         ])
         await store.select(.room)
         #expect(engine.asked.last == "/api/v1/timetables/7/grid?pivot=room")
-        #expect(engine.asked.count == 5)
+        #expect(engine.asked.count == 4)
         // Asking for the pivot already on screen asks nothing.
         await store.select(.room)
-        #expect(engine.asked.count == 5)
+        #expect(engine.asked.count == 4)
+    }
+
+    // MARK: - After an edit
+
+    private static func after(penalty: Int) -> [String: Any] {
+        ["timetable_id": 7, "is_feasible": true, "penalty": penalty, "hard_violations": []]
+    }
+
+    @Test func aRefreshIsOneRequestAndReplacesTheGridAndTheReport() async {
+        let (store, engine) = await loaded()
+        let before = engine.asked.count
+        var routes = TimetableFixture.routes
+        routes["/api/v1/timetables/7/grid?pivot=group"] = (200, TimetableFixture.grid("group", [
+            TimetableFixture.column(12, "Batch B", [TimetableFixture.cell(session: 1, at: 3, course: "CS101")]),
+        ], report: Self.after(penalty: 12)))
+        engine.answer(routes)
+
+        await store.refresh()
+        #expect(Array(engine.asked.dropFirst(before)) == ["/api/v1/timetables/7/grid?pivot=group"])
+        #expect(store.blocks.map(\.start) == [3])
+        #expect(store.report?.penalty == 12)
+        #expect(store.hardViolations == 0)
+        #expect(store.current?.name == "Batch B", "a refresh changed whose week it is")
+    }
+
+    @Test func aRefreshThatFailsLeavesTheGridItReplaced() async {
+        let (store, engine) = await loaded()
+        engine.answer([:])
+        await store.refresh()
+        #expect(store.blocks.count == 4 && store.report?.penalty == 40)
+        #expect(store.notice != nil)
+    }
+
+    /// Until something is so, for the races: a fixed sleep is a race of its own.
+    private func waiting(_ isSo: () -> Bool) async {
+        for _ in 0..<200 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// A grid asked for before an edit and answered after it is a picture of a timetable that
+    /// no longer exists, however recently it arrived.
+    @Test func aGridReadBeforeAnEditIsNotShownAfterIt() async {
+        let (store, engine) = await loaded()
+        let room = "/api/v1/timetables/7/grid?pivot=room"
+        engine.delay(room, by: 0.3)
+        engine.after(room, [room: (200, TimetableFixture.grid("room", [
+            TimetableFixture.column(31, "LH-101", [TimetableFixture.cell(session: 9, at: 6, course: "CS101")]),
+        ], report: Self.after(penalty: 3)))])
+
+        async let pivoted: Void = store.select(.room)
+        await waiting { engine.asked.contains(room) }
+        // The edit lands while the room pivot's old answer is on its way, and is read back
+        // quickly: the old answer is the *last* to arrive, so nothing later covers it up.
+        engine.delay(room, by: 0)
+        async let edited: Void = store.refresh()
+        _ = await (pivoted, edited)
+
+        #expect(store.pivot == .room)
+        #expect(store.blocks.map(\.id) == [9], "the grid is the one read before the edit")
+        #expect(store.report?.penalty == 3)
+    }
+
+    /// A refresh of the pivot being left must not drag the screen back to it.
+    @Test func aRefreshDoesNotUndoAPivot() async {
+        let (store, engine) = await loaded()
+        let group = "/api/v1/timetables/7/grid?pivot=group"
+        engine.delay(group, by: 0.3)
+        async let edited: Void = store.refresh()
+        // Asked for twice — once to open, once to refresh — before the pivot changes.
+        await waiting { engine.asked.filter { $0 == group }.count == 2 }
+        await store.select(.room)
+        await edited
+        #expect(store.pivot == .room)
+        #expect(store.current?.name == "LH-101")
+    }
+
+    @Test func aSessionIsNamedAsAPersonWouldNameIt() async {
+        let (store, _) = await loaded()
+        #expect(store.name(ofSession: 3) == "CS110 lab, Tue 10:00, Lab 1")
+        #expect(store.name(ofSession: 5) == "PH101 lecture, Mon 11:00, LH-101", "named only from the week on screen")
+        #expect(store.name(ofSession: 404) == nil)
     }
 
     /// A grid that empties itself while loading reads as a timetable that lost its contents.
@@ -337,7 +460,9 @@ struct TimetableStoreTests {
         var routes = TimetableFixture.routes
         var report = TimetableFixture.report
         report["hard_violations"] = [["rule": "room_fits_group", "message": "too small", "session_id": 99]]
-        routes["/api/v1/timetables/7/violations"] = (200, report)
+        var grid = TimetableFixture.groups
+        grid["report"] = report
+        routes["/api/v1/timetables/7/grid?pivot=group"] = (200, grid)
         let (store, _) = await loaded(routes)
         #expect(store.violationsNotDrawn == [99])
     }

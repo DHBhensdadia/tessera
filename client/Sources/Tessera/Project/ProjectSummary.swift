@@ -56,6 +56,26 @@ final class ProjectSummary {
     /// later.
     private(set) var timetables: [Timetable]?
 
+    /// What a timetable costs now, for those something has read since it was solved.
+    ///
+    /// `penalty` on the timetable is the solver's, written once; moving a block by hand changes
+    /// the real one and not that one. The screen reading a timetable has the validator's
+    /// figure, and puts it here, so the sidebar and the header it sits beside cannot show two
+    /// numbers for one thing. A timetable nobody has opened keeps its solver's figure, which
+    /// is the only one anybody has asked for: judging every candidate to fill in a list would
+    /// cost 0.6 s each at the ceiling.
+    private var scores: [Int: Int] = [:]
+
+    func note(score: Int, of timetable: Int) {
+        guard scores[timetable] != score else { return }
+        // It changed while it was being read, so somebody edited it. Editing a session or a
+        // rule changes every draft that has it, so what was read of the others is out of date.
+        if scores[timetable] != nil { scores = [:] }
+        scores[timetable] = score
+    }
+
+    func score(of timetable: Timetable) -> Int? { scores[timetable.id] ?? timetable.penalty }
+
     typealias Timetable = Components.Schemas.TimetableRead
 
     /// The generated model, named locally so the views do not each spell out where it
@@ -142,6 +162,8 @@ final class ProjectSummary {
         // The term may have changed while the request was out.
         guard term == selectedTerm?.id else { return }
         timetables = found
+        // Fresher than anything noted, until a screen reads one of them again.
+        scores = scores.filter { id, _ in (found ?? []).contains { $0.id == id } }
     }
 
     /// Which timetable a stored choice means: that one while it exists, else the newest.

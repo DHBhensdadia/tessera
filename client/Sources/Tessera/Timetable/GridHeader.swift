@@ -11,6 +11,10 @@ import SwiftUI
 /// system bezel — and partly because `--render` draws this screen offscreen, where a system
 /// control renders as a yellow *cannot draw* placeholder (notes/verifying-screens.md). A
 /// header photographed as five placeholders is a header nobody has looked at.
+///
+/// **Each row stacks when it does not fit.** With the sidebar and the inspector both open at
+/// the window's smallest, there are about 350 points here, and a row of chips that has run out
+/// of room does not overflow — it wraps *Conflicts* three letters at a time.
 struct GridHeader: View {
     let store: TimetableStore
     @Binding var zoom: WeekGrid.Zoom
@@ -33,58 +37,96 @@ struct GridHeader: View {
     // MARK: - Which timetable
 
     private var title: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular.points) {
+                name
+                Spacer(minLength: Spacing.regular.points)
+                pivots
+            }
+            VStack(alignment: .leading, spacing: Spacing.snug.points) {
+                name
+                pivots
+            }
+        }
+    }
+
+    private var name: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular.points) {
             Text(store.timetable.name)
                 .font(Typography.title.font)
                 .foregroundStyle(appearance.swiftUI(TextRole.primary))
+                .lineLimit(1)
             Badge(store.timetable.status.rawValue.capitalized,
                   tone: store.timetable.status == .published ? .positive : .neutral,
                   appearance: appearance)
-            Spacer(minLength: Spacing.regular.points)
-            SegmentedChoice(
-                options: TimetableStore.Pivot.allCases,
-                selected: store.pivot,
-                label: \.title,
-                appearance: appearance
-            ) { pivot in Task { await store.select(pivot) } }
-            .accessibilityLabel("Read by")
+                .fixedSize()
         }
+    }
+
+    private var pivots: some View {
+        SegmentedChoice(
+            options: TimetableStore.Pivot.allCases,
+            selected: store.pivot,
+            label: \.title,
+            appearance: appearance
+        ) { pivot in Task { await store.select(pivot) } }
+        .fixedSize()
+        .accessibilityLabel("Read by")
     }
 
     // MARK: - How good it is
 
     private var figures: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.loose.points) {
-            // The validator's reading of what it costs *now*, which is what the breakdown under
-            // it adds up to. The solver's figure is what it cost when solved; the two part as
-            // soon as anybody edits the timetable, and showing one over the other's breakdown
-            // is a sum that does not add up. The console made that mistake; this says both.
-            let now = store.report?.penalty ?? store.timetable.penalty
-            Figure(value: now.map(Self.number) ?? "—", caption: "penalty", appearance: appearance)
-            if let solved = store.timetable.penalty, let now, solved != now {
-                Text("\(Self.number(solved)) when solved")
-                    .font(Typography.caption.font)
-                    .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
-                    .help("The penalty the solver reported. The timetable has changed since, and the validator reads it differently now.")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.loose.points) {
+                cost
+                counts
+                Spacer(minLength: 0)
+                breakdownSwitch
             }
-            Figure(value: Self.number(store.timetable.assignment_count ?? 0), caption: "placed", appearance: appearance)
-            if let unplaced = store.timetable.unplaced_count, unplaced > 0 {
-                // A term twenty sessions short draws a complete-looking week; this is the one
-                // place that says otherwise, so it is the critical colour and a word.
-                Figure(value: Self.number(unplaced), caption: "unplaced", tone: .critical, appearance: appearance)
+            VStack(alignment: .leading, spacing: Spacing.tight.points) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.loose.points) { cost }
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.loose.points) { counts }
+                breakdownSwitch
             }
-            if let hard = store.hardViolations {
-                Figure(value: Self.number(hard), caption: hard == 1 ? "hard violation" : "hard violations",
-                       tone: hard > 0 ? .critical : .neutral, appearance: appearance)
-                    .help("Counted by the validator now, not claimed by the solver")
-            }
-            Spacer(minLength: 0)
-            if !store.breakdown.isEmpty {
-                Button(showsBreakdown ? "Hide score breakdown" : "Score breakdown") { showsBreakdown.toggle() }
-                    .buttonStyle(.plain)
-                    .font(Typography.caption.font)
-                    .foregroundStyle(appearance.swiftUI(TextRole.secondary))
-            }
+        }
+    }
+
+    @ViewBuilder private var cost: some View {
+        // The validator's reading of what it costs *now*, which is what the breakdown under
+        // it adds up to. The solver's figure is what it cost when solved; the two part as
+        // soon as anybody edits the timetable, and showing one over the other's breakdown
+        // is a sum that does not add up. The console made that mistake; this says both.
+        let now = store.report?.penalty ?? store.timetable.penalty
+        Figure(value: now.map(Self.number) ?? "—", caption: "penalty", appearance: appearance)
+        if let solved = store.timetable.penalty, let now, solved != now {
+            Text("\(Self.number(solved)) when solved")
+                .font(Typography.caption.font)
+                .foregroundStyle(appearance.swiftUI(TextRole.tertiary))
+                .help("The penalty the solver reported. The timetable has changed since, and the validator reads it differently now.")
+        }
+    }
+
+    @ViewBuilder private var counts: some View {
+        Figure(value: Self.number(store.timetable.assignment_count ?? 0), caption: "placed", appearance: appearance)
+        if let unplaced = store.timetable.unplaced_count, unplaced > 0 {
+            // A term twenty sessions short draws a complete-looking week; this is the one
+            // place that says otherwise, so it is the critical colour and a word.
+            Figure(value: Self.number(unplaced), caption: "unplaced", tone: .critical, appearance: appearance)
+        }
+        if let hard = store.hardViolations {
+            Figure(value: Self.number(hard), caption: hard == 1 ? "hard violation" : "hard violations",
+                   tone: hard > 0 ? .critical : .neutral, appearance: appearance)
+                .help("Counted by the validator now, not claimed by the solver")
+        }
+    }
+
+    @ViewBuilder private var breakdownSwitch: some View {
+        if !store.breakdown.isEmpty {
+            Button(showsBreakdown ? "Hide score breakdown" : "Score breakdown") { showsBreakdown.toggle() }
+                .buttonStyle(.plain)
+                .font(Typography.caption.font)
+                .foregroundStyle(appearance.swiftUI(TextRole.secondary))
         }
     }
 
@@ -113,12 +155,28 @@ struct GridHeader: View {
     // MARK: - Whose week, and how to read it
 
     private var reading: some View {
-        HStack(alignment: .center, spacing: Spacing.regular.points) {
-            SubjectPicker(store: store, appearance: appearance)
-            weekNotes
-            Spacer(minLength: Spacing.regular.points)
-            filters
-            zoomControls
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: Spacing.regular.points) {
+                SubjectPicker(store: store, appearance: appearance)
+                weekNotes
+                Spacer(minLength: Spacing.regular.points)
+                filters
+                zoomControls
+            }
+            VStack(alignment: .leading, spacing: Spacing.snug.points) {
+                SubjectPicker(store: store, appearance: appearance)
+                HStack(spacing: Spacing.regular.points) { weekNotes }
+                HStack(alignment: .center, spacing: Spacing.regular.points) {
+                    filters
+                    zoomControls
+                }
+            }
+            VStack(alignment: .leading, spacing: Spacing.snug.points) {
+                SubjectPicker(store: store, appearance: appearance)
+                HStack(spacing: Spacing.regular.points) { weekNotes }
+                filters
+                zoomControls
+            }
         }
     }
 
@@ -277,6 +335,8 @@ private struct Chip: View {
     var body: some View {
         Button { isOn.toggle() } label: {
             Label(title, systemImage: isOn ? symbol + ".fill" : symbol)
+                .lineLimit(1)
+                .fixedSize()
                 .font(Typography.caption.font.weight(isOn ? .semibold : .regular))
                 .foregroundStyle(appearance.swiftUI(isOn ? TextRole.primary : TextRole.secondary))
                 .padding(.horizontal, Spacing.regular.points)
@@ -402,6 +462,9 @@ private struct CoursePicker: View {
         let chosen = store.filters.course
         Button { isOpen.toggle() } label: {
             Label(chosen ?? "Course", systemImage: "line.3.horizontal.decrease")
+                .lineLimit(1)
+                // A course's own name may be cut short; the word saying what this is may not.
+                .fixedSize(horizontal: chosen == nil, vertical: true)
                 .font(Typography.caption.font.weight(chosen == nil ? .regular : .semibold))
                 .foregroundStyle(appearance.swiftUI(chosen == nil ? TextRole.secondary : TextRole.primary))
                 .padding(.horizontal, Spacing.regular.points)
