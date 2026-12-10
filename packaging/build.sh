@@ -26,12 +26,16 @@ uv run pyinstaller --noconfirm --clean --log-level WARN \
 echo "==> building client"
 cd "$ROOT/client"
 swift build -c release --arch arm64
+# Asked for rather than spelled out: where a build lands is the toolchain's business. It moved
+# under Swift 6.4, and the path written here went on naming a client three months old, which
+# copied, signed and packaged without a word.
+CLIENT="$(swift build -c release --arch arm64 --show-bin-path)/Tessera"
 cd "$ROOT"
 
 echo "==> assembling app bundle"
 rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$ROOT/client/.build/arm64-apple-macosx/release/Tessera" "$APP/Contents/MacOS/Tessera"
+cp "$CLIENT" "$APP/Contents/MacOS/Tessera"
 cp -R "$ROOT/packaging/dist/tessera-engine" "$APP/Contents/Resources/engine"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
