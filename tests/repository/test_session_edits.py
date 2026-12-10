@@ -261,7 +261,11 @@ class TestWhatCanBeEdited:
     def test_a_count_for_a_feature_it_does_not_need_is_refused(
         self, db: DbSession, autumn: Term, features: dict[str, m.Feature]
     ) -> None:
-        with pytest.raises(ConflictError, match="counts given for features not required"):
+        # The whole sentence: a person is shown this, and it once came wrapped in Pydantic's
+        # own report, with the input and a link to its documentation.
+        with pytest.raises(
+            ConflictError, match=r"^counts given for features not required: \[\d+\]$"
+        ):
             repo.update_session(
                 db,
                 autumn.session_ids[0],

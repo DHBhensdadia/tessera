@@ -46,7 +46,7 @@ from tessera.repository import mappers
 from tessera.repository import models as m
 from tessera.repository import snapshot as snapshot_repo
 from tessera.repository import timetables as timetables_repo
-from tessera.repository.errors import ConflictError, RuleViolationError
+from tessera.repository.errors import ConflictError, RuleViolationError, first_message
 from tessera.repository.structure import _check_exist, _get_or_404
 
 # --------------------------------------------------------------------------------
@@ -64,7 +64,7 @@ def _validated[T](build: type[T], **fields: Any) -> T:
     try:
         return build(**fields)
     except ValueError as error:
-        raise ConflictError(str(error)) from error
+        raise ConflictError(first_message(error)) from error
 
 
 def _scheduled_count(session: DbSession, session_ids: Sequence[int]) -> int:
