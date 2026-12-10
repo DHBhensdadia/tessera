@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
+from sqlalchemy.orm import selectinload
 
 from tessera.domain import entities as d
 from tessera.domain import groups as dg
@@ -107,10 +108,17 @@ def delete_program(session: DbSession, program_id: int) -> None:
 # --------------------------------------------------------------------------------
 
 
+#: Reading a group reads its members, so a list of them must fetch those together. Without
+#: this each group is its own query: 701 of the 746 it took to load a 5,000-session term (5.2).
+MEMBERS = selectinload(m.StudentGroup.members)
+
+
 def _load_all(session: DbSession) -> list[dg.StudentGroup]:
     return [
         mappers.group_to_domain(row)
-        for row in session.scalars(select(m.StudentGroup).order_by(m.StudentGroup.id))
+        for row in session.scalars(
+            select(m.StudentGroup).options(MEMBERS).order_by(m.StudentGroup.id)
+        )
     ]
 
 
@@ -147,7 +155,7 @@ def group_set(session: DbSession) -> dg.GroupSet:
 
 
 def list_groups(session: DbSession, *, program_id: int | None = None) -> list[dg.StudentGroup]:
-    query = select(m.StudentGroup).order_by(m.StudentGroup.name)
+    query = select(m.StudentGroup).options(MEMBERS).order_by(m.StudentGroup.name)
     if program_id is not None:
         query = query.where(m.StudentGroup.program_id == program_id)
     return [mappers.group_to_domain(row) for row in session.scalars(query)]

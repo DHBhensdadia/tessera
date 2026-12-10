@@ -8,7 +8,10 @@ cascading silently.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
+from sqlalchemy import Engine, event
 from sqlalchemy.orm import Session as DbSession
 
 from tessera.domain.groups import GroupKind
@@ -187,3 +190,25 @@ def test_the_repository_does_not_reimplement_the_hierarchy() -> None:
     }
     leaked = called & {"cte", "union_all", "recursive"}
     assert not leaked, f"hierarchy logic leaked into SQL: {sorted(leaked)}"
+
+
+def test_reading_more_groups_takes_no_more_queries(
+    db: DbSession, engine: Engine, batch: int
+) -> None:
+    """A group's members were read one group at a time, so loading a term asked the database
+    once per group — and every request that judges a timetable loads the term."""
+    asked: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, *_: asked.append(sql))
+
+    def queries(read: Callable[[DbSession], object]) -> int:
+        db.expunge_all()
+        asked.clear()
+        read(db)
+        return len(asked)
+
+    few = queries(repo.list_groups), queries(repo.group_set)
+    for n in range(20):
+        repo.create_group(db, name=f"Another {n}", parent_id=batch)
+    db.flush()
+
+    assert (queries(repo.list_groups), queries(repo.group_set)) == few
