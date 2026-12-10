@@ -17,7 +17,7 @@ Nothing here decides whether anything is *wrong*. This is the state; `invariants
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from tessera.domain.constraints import Constraint, TargetKind
@@ -35,7 +35,7 @@ from tessera.domain.time_grid import Slot, TimeGrid
 from tessera.domain.timetable import Assignment
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 
 #: `(slot, subject)` to the sessions occupying it.
@@ -190,6 +190,33 @@ class Snapshot:
         for placement in placements.values():
             snapshot._index(placement)
         return snapshot
+
+    def placing(self, placements: Iterable[Placement]) -> Snapshot:
+        """The same term with a different timetable in it.
+
+        Everything about the term — sessions, rooms, groups, rules, closures and the indexes of
+        who is involved in what — is shared, because none of it depends on where anything is.
+        Only the three occupancy indexes are rebuilt. Two callers need exactly this and nothing
+        more: an edit compared across every draft that places a session, which is one term
+        loaded once and judged under several timetables (5.2 D1), and a block's marginal cost,
+        which is the timetable judged again without it (5.2 D4).
+
+        A placement whose session is not in the term is dropped, as `of` drops one.
+        """
+        kept = {p.session_id: p for p in placements if p.session_id in self.sessions}
+        other = replace(self, placements=kept, by_room={}, by_instructor={}, by_group={})
+        for placement in kept.values():
+            other._index(placement)
+        return other
+
+    def without(self, session_id: SessionId) -> Snapshot:
+        """This timetable with one session taken out of it, and nothing else changed.
+
+        The session stays in the term, so it is reported as unplaced rather than vanishing:
+        what is being asked is what this block's *placement* costs, not what its existence
+        does to the term's rules about counting sessions.
+        """
+        return self.placing(p for s, p in self.placements.items() if s != session_id)
 
     def _relate(self) -> None:
         """Who is involved in what, and which rules mention whom.

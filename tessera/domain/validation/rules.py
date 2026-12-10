@@ -156,6 +156,7 @@ def max_days_between(constraint: Constraint, lens: Lens) -> Iterator[Violation]:
             min(placed, key=lambda p: p.start_slot),
             f"these are {apart} days apart, more than the {constraint.params['days']} allowed",
             units=apart - constraint.params["days"],
+            involved=placed,
         )
 
 
@@ -179,6 +180,7 @@ def avoid_same_course_twice_a_day(constraint: Constraint, lens: Lens) -> Iterato
                     today[0],
                     f"this course is taught {len(today)} times on day {day + 1}",
                     units=len(today) - 1,
+                    involved=today,
                 )
 
 
@@ -214,6 +216,7 @@ def minimise_building_changes(constraint: Constraint, lens: Lens) -> Iterator[Vi
                     today[0],
                     f"this means changing building {moves} time(s) on day {day + 1}",
                     units=moves,
+                    involved=today,
                 )
 
 
@@ -240,11 +243,18 @@ def balance_daily_load(constraint: Constraint, lens: Lens) -> Iterator[Violation
         excess = max(load.values()) - unavoidable
         if excess > 0:
             heaviest = max(load, key=lambda d: load[d])
+            # Every day at the peak, not the subject's whole week and not one of them: a
+            # session on a light day is not the cause, and when two days tie the cost goes
+            # only once both are lightened. Picking one of the tied days was what the two
+            # readings disagreed about when 5.2 first compared them on this field.
+            peak = {d for d, hours in load.items() if hours == load[heaviest]}
+            on_it = [p for p in placements if lens.day(p) in peak]
             yield _about(
                 constraint,
                 next(p for p in placements if lens.day(p) == heaviest),
                 f"day {heaviest + 1} is {excess} hour(s) heavier than an even week",
                 units=excess,
+                involved=on_it,
             )
 
 
@@ -257,6 +267,7 @@ def prefer_room_stability(constraint: Constraint, lens: Lens) -> Iterator[Violat
                 placements[0],
                 f"this course is taught in {len(rooms)} different rooms",
                 units=len(rooms) - 1,
+                involved=placements,
             )
 
 
@@ -266,12 +277,16 @@ def limit_consecutive_slots(constraint: Constraint, lens: Lens) -> Iterator[Viol
         for day, today in _by_day(lens, placements):
             for run in _runs(slot for p in today for slot in lens.span(p)):
                 if len(run) > allowed:
+                    # The sessions inside the run, not the whole day: a morning run of five
+                    # hours is not the afternoon lecture's doing.
+                    in_run = [p for p in today if set(lens.span(p)) & set(run)]
                     yield _about(
                         constraint,
-                        today[0],
+                        in_run[0],
                         f"this is {len(run)} hours in a row on day {day + 1}, "
                         f"more than the {allowed} allowed",
                         units=len(run) - allowed,
+                        involved=in_run,
                     )
 
 
@@ -344,6 +359,7 @@ def _agree_on(
             min(placed, key=lambda p: p.session_id),
             complaint,
             units=len({of(p) for p in placed}) - 1,
+            involved=placed,
         )
 
 
@@ -414,6 +430,7 @@ def _gaps(constraint: Constraint, lens: Lens, kind: TargetKind) -> Iterator[Viol
                     today[0],
                     f"this leaves {idle} idle hour(s) on day {day + 1}",
                     units=idle,
+                    involved=today,
                 )
 
 
@@ -435,8 +452,14 @@ def _building(lens: Lens, placement: Placement) -> int | None:
 
 
 def _about(
-    constraint: Constraint, placement: Placement, complaint: str, *, units: int = 1
+    constraint: Constraint,
+    placement: Placement,
+    complaint: str,
+    *,
+    units: int = 1,
+    involved: Iterable[Placement] = (),
 ) -> Violation:
+    """A violation filed against `placement`, about every placement in `involved`."""
     return Violation(
         rule=constraint.kind.value,
         message=f"{constraint.describe()}: {complaint}.",
@@ -445,6 +468,7 @@ def _about(
         is_hard=constraint.is_hard,
         units=units,
         weight=constraint.effective_weight,
+        involved=tuple(p.session_id for p in involved),
     )
 
 

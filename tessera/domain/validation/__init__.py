@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from tessera.domain.ids import RoomId, SessionId
 from tessera.domain.time_grid import Slot
 from tessera.domain.validation import rules as constraint_rules
+from tessera.domain.validation.change import from_one_side, introduced
 from tessera.domain.validation.invariants import RULES, violations_for
 from tessera.domain.validation.rules import EVALUATORS, Lens
 from tessera.domain.validation.snapshot import Index, Placement, Snapshot
@@ -45,6 +46,8 @@ __all__ = [
     "Snapshot",
     "Verdict",
     "Violation",
+    "from_one_side",
+    "introduced",
     "validate",
     "validate_move",
     "validate_viewport",

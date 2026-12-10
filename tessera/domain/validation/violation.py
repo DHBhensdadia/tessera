@@ -46,6 +46,31 @@ class Violation:
     hard rule is refused rather than priced, and a weight on one would suggest it could be
     traded away."""
 
+    involved: tuple[SessionId, ...] = ()
+    """Every session this is about, ascending, always including `session_id` and
+    `conflicting_session_id`.
+
+    `session_id` is where a violation is *filed*, and for anything about a whole day it is a
+    convention: three idle hours on a Tuesday are filed against the first session that day,
+    though the one at 15:00 made them. Measured on a solved department-sized term, the cost
+    filed against a session agreed with what removing it would save for 12 of 500 (plan 5.2
+    §1c). So a reader asking *what is wrong around this block* asks this field, never
+    `session_id`; the filing address stays because routes and the grid key on it.
+
+    The constructor fills the two named sessions in, so a rule only ever lists the rest."""
+
+    def __post_init__(self) -> None:
+        named = {self.session_id, *self.involved}
+        if self.conflicting_session_id is not None:
+            named.add(self.conflicting_session_id)
+        # Frozen, so the normalised value is written past the guard, once, here.
+        object.__setattr__(self, "involved", tuple(sorted(named)))
+
+    @property
+    def is_shared(self) -> bool:
+        """More than one session is involved, so no one of them is *the* cause."""
+        return len(self.involved) > 1
+
     @property
     def cost(self) -> int:
         """What this violation adds to the timetable's penalty."""

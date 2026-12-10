@@ -15,12 +15,12 @@ sentences, and comparing prose would test the wording. Three things:
   neither implementation has to agree with the other about which side of a clash to report
   from. That is the observable both would naturally produce.
 
-For a **global preference** the session set is dropped from the comparison, and that is a
-statement about the rule rather than a concession. "This group's Tuesday is two hours
-overloaded" is a fact about a day; the session it is hung on is where the interface puts the
-marker, and the two implementations pick differently — earliest on the day, lowest id — with
-neither more correct. What such a rule actually asserts is its cost, and that is compared
-exactly.
+Until 5.2 the session set was **dropped** for a global preference, because the session a day's
+violation is filed against is a convention and the two implementations chose differently. 5.2
+gave every violation `involved` — every session it is about — and an inspector reads that to
+say what is wrong around a block. A field shown to a person needs a second reading, so the
+reference now computes it too, and the sets are compared for every rule, global ones included.
+The filing address is still not compared: it is where a marker goes, not a fact.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from __future__ import annotations
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from tessera.domain.constraints import INVARIANTS, ConstraintKind, ConstraintScope
+from tessera.domain.constraints import INVARIANTS
 from tessera.domain.ids import RoomId, SessionId
 from tessera.domain.timetable import Assignment
 from tessera.domain.validation import Report, Snapshot, validate, validate_move
@@ -74,30 +74,10 @@ def read_by_reference(instance: Instance) -> reference.Reading:
 #: The seven that cannot be switched off.
 INVARIANT_KEYS = frozenset(i.key for i in INVARIANTS)
 
-#: The kinds whose violations are about a day rather than about particular sessions.
-TERM_WIDE = frozenset(
-    kind.value for kind in ConstraintKind if kind.spec.scope is ConstraintScope.GLOBAL
-)
-
-
-def comparable(
-    facts: set[tuple[str, frozenset[SessionId]]],
-) -> set[tuple[str, frozenset[SessionId]]]:
-    """Drop the attributed session from term-wide preferences. See the module docstring."""
-    return {(rule, frozenset() if rule in TERM_WIDE else sessions) for rule, sessions in facts}
-
 
 def facts_of(report: Report) -> set[tuple[str, frozenset[SessionId]]]:
     """A report in the reference's terms: which rule, about which sessions, unordered."""
-    return {
-        (
-            violation.rule,
-            frozenset(
-                s for s in (violation.session_id, violation.conflicting_session_id) if s is not None
-            ),
-        )
-        for violation in report.violations
-    }
+    return {(violation.rule, frozenset(violation.involved)) for violation in report.violations}
 
 
 @given(instances())
@@ -107,7 +87,7 @@ def test_the_two_readings_agree(instance: Instance) -> None:
     theirs = read_by_reference(instance)
 
     assert mine.is_feasible == theirs.feasible
-    assert comparable(facts_of(mine)) == comparable(theirs.facts)
+    assert facts_of(mine) == theirs.facts
     assert mine.penalty == theirs.penalty
 
 

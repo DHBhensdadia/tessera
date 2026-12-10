@@ -275,7 +275,7 @@ def _constraint(
             days = [grid.day_of(placed[s].start_slot) for s in named]
             over = (max(days) - min(days)) - constraint.params["days"]
             if over > 0:
-                hit(over, min(named, key=lambda s: placed[s].start_slot))
+                hit(over, *named)
     else:
         _preference(
             hit, constraint, grid, sessions, rooms, groups, placed, unavailability, course_of
@@ -286,7 +286,7 @@ def _all_share(hit: Hit, named: list[SessionId], of: Callable[[SessionId], objec
     if len(named) > 1:
         distinct = {of(s) for s in named}
         if len(distinct) > 1:
-            hit(len(distinct) - 1, min(named))
+            hit(len(distinct) - 1, *named)
 
 
 def _preference(
@@ -311,7 +311,7 @@ def _preference(
             if kind is ConstraintKind.PREFER_ROOM_STABILITY:
                 distinct = {placed[s].room_id for s in mine}
                 if len(distinct) > 1:
-                    hit(len(distinct) - 1, min(mine))
+                    hit(len(distinct) - 1, *mine)
             elif kind is ConstraintKind.BALANCE_DAILY_LOAD:
                 # Clipped at the end of the week, like every other span here: teaching that
                 # would happen outside the week is not teaching. Using the declared duration
@@ -323,11 +323,11 @@ def _preference(
                 total = sum(load.values())
                 longest = max(len(_taught(grid, sessions[s], placed[s])) for s in mine)
                 floor = max(-(-total // grid.days), longest)
-                if max(load.values()) > floor:
-                    heaviest = max(load, key=lambda d: load[d])
+                peak = max(load.values())
+                if peak > floor:
                     hit(
-                        max(load.values()) - floor,
-                        min(s for s in mine if grid.day_of(placed[s].start_slot) == heaviest),
+                        peak - floor,
+                        *(s for s in mine if load[grid.day_of(placed[s].start_slot)] == peak),
                     )
             elif kind is ConstraintKind.RESPECT_INSTRUCTOR_PREFERENCES:
                 for s in mine:
@@ -362,7 +362,7 @@ def _per_day(
         today = sorted(days[day], key=lambda s: placed[s].start_slot)
         if kind is ConstraintKind.AVOID_SAME_COURSE_TWICE_A_DAY:
             if len(today) > 1:
-                hit(len(today) - 1, today[0])
+                hit(len(today) - 1, *today)
         elif kind is ConstraintKind.MINIMISE_BUILDING_CHANGES:
             moves = sum(
                 1
@@ -370,7 +370,7 @@ def _per_day(
                 if _building(rooms, placed[a].room_id) != _building(rooms, placed[b].room_id)
             )
             if moves:
-                hit(moves, today[0])
+                hit(moves, *today)
         else:
             busy = {s for x in today for s in _taught(grid, sessions[x], placed[x])}
             if kind in (
@@ -383,17 +383,20 @@ def _per_day(
                     if slot not in busy and not grid.is_break(slot)
                 )
                 if idle:
-                    hit(idle, today[0])
+                    hit(idle, *today)
             elif kind is ConstraintKind.LIMIT_CONSECUTIVE_SLOTS:
                 allowed = constraint.params["slots"]
-                run = 0
+                run: set[Slot] = set()
                 for slot in range(min(busy), max(busy) + 2):
                     if slot in busy:
-                        run += 1
+                        run.add(slot)
                     else:
-                        if run > allowed:
-                            hit(run - allowed, today[0])
-                        run = 0
+                        if len(run) > allowed:
+                            inside = (
+                                x for x in today if _taught(grid, sessions[x], placed[x]) & run
+                            )
+                            hit(len(run) - allowed, *inside)
+                        run = set()
 
 
 def _subject_kinds(kind: ConstraintKind) -> list[TargetKind]:
