@@ -190,14 +190,16 @@ penalty and a warning when sessions are unplaced. The chosen one is remembered p
 `@AppStorage("timetable:<path>")` beside the destination, which stays a plain enum. A stored
 choice that no longer exists, because it was deleted or belongs to another term, falls back to
 the newest. The screen is keyed on the timetable's id, so choosing another rebuilds the
-store rather than showing one timetable's week under another's name.
+store rather than showing one timetable's week under another's name. The score beside a timetable
+the screen has read is the validator's, not the solver's
+([session inspector](session-inspector.md), *Nothing on screen goes stale*).
 
 ### One request per pivot, none per subject
 
 `TimetableStore` asks for a whole pivot at once: every group, every instructor, or every
-room. Choosing a subject then reads a column already in memory. Opening costs four requests,
-sent together: the term, its time grid, the validator's report, and the first pivot. A pivot
-costs one. `StubEngine`, a `URLProtocol` behind the real generated client, counts them,
+room. Choosing a subject then reads a column already in memory. Opening costs three requests,
+sent together: the term, its time grid, and the first pivot, which carries the validator's
+report. A pivot costs one. `StubEngine`, a `URLProtocol` behind the real generated client, counts them,
 because a count can fail at this size where a duration cannot.
 
 What that costs, measured through the running engine:
@@ -261,7 +263,7 @@ Everything the console's timetable page shows, as #152 requires:
   exactly that mismatch, noted in [the console](console.md).
 - **Placed**, and **unplaced** in the critical colour when there are any. A term with sessions
   that have nowhere to be does not get to look complete.
-- **Hard violations**: the validator's count, from `/violations`, not the solver's claim.
+- **Hard violations**: the validator's count, from the report the grid carries, not the solver's claim.
 - **Score breakdown**, by rule, highest cost first, behind a toggle.
 - The **pivot** and the **subject picker**: searchable, defaulting to subjects with teaching
   in them, each row with its block count. Reachable with ⌘L, because the ceiling has 1,000
@@ -289,23 +291,25 @@ A notice appears above the week if either is ever true:
 
 ### Selection
 
-Selection is drawn here; what it opens is 5.2's. Click a block, or move with the arrow keys in
+Selection is drawn here; what it opens is [the session inspector](session-inspector.md). Click a block, or move with the arrow keys in
 reading order; Escape clears. A selection belongs to the week it was made in, so changing
 subject or pivot clears it. Otherwise it would select a session that is not on screen, or a
 different session with the same id.
 
 ### `--render timetables` and `--frames`
 
-`--render timetables [--pivot room] [--subject <id>]` draws the screen offscreen, with the
+`--render timetables [--pivot room] [--subject <id>] [--inspect <session>]` draws the screen offscreen, with the
 breakdown open and the week drawn whole, because `ImageRenderer` draws a `ScrollView` as
 nothing.
 
-`--frames [scroll,zoom,select,subject | all]` measures the real window. It resizes the window to
+`--frames [scroll,zoom,select,subject,browse | all] [--inspect]` measures the real window, with
+the inspector open if asked. Measure with the screen unlocked: macOS slows an application
+nobody can see. It resizes the window to
 1280×800, attaches `NSView.displayLink(target:selector:)`, drives each verb one change per
 frame for 600 frames (after discarding the first ten), and prints fps, p50, p99, the worst
 interval, and the share of intervals later than 1.5× the shortest. It then times the three
-pivots end to end and quits. The display link does not fire while the display is asleep or the
-screen is locked; a run under those conditions prints its header and nothing else.
+pivots end to end and quits. The display link does not fire while the display is asleep; a run
+then prints its header and nothing else.
 
 ```
 TESSERA_ENGINE=… .build/release/Tessera --capture --open term.tessera --screen timetables --frames all
@@ -349,7 +353,7 @@ Tessera's.
 | Every promised text clears 4.5:1 on every fill, in every colour-relevant appearance | |
 | Every pair of edges clears the separation thresholds under three kinds of vision | |
 | A keyboard zoom keeps the top row, in a real scroll view | That a pinch feels anchored — the arithmetic is tested, the gesture is not |
-| Opening costs four requests, a pivot one, a subject none | |
+| Opening costs three requests, a pivot one, a subject none | |
 | The screen opens on a subject with teaching, and each pivot remembers its own | |
 | Filters dim and never remove; a failed pivot keeps the old grid | |
 | VoiceOver is offered one element per block, labelled, and no block twice | How VoiceOver's speech sounds — the tree is tested, the voice is not |
