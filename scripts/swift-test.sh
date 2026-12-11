@@ -6,6 +6,10 @@
 # `swift test` passes that status on, so whatever had not run yet, and whatever had already
 # failed, is reported as a pass.
 #
+# One test at a time. They share a main thread, which some of them hold for seconds, and one
+# count of how often a grid has been drawn. Swift 6.4 runs each target in a process of its own
+# and hides most of that; CI's 6.3 runs all three in one.
+#
 # Runs are counted rather than test targets, because how many runs a toolchain makes of three
 # targets is its own business.
 set -uo pipefail
@@ -14,7 +18,7 @@ cd "$(dirname "$0")/.."
 LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
 
-swift test --package-path client "$@" 2>&1 | tee "$LOG"
+swift test --package-path client --no-parallel "$@" 2>&1 | tee "$LOG"
 STATUS=${PIPESTATUS[0]}
 [ "$STATUS" -eq 0 ] || exit "$STATUS"
 

@@ -75,6 +75,10 @@ struct InspectorPanelTests {
         hosted.elements.first { $0.label.hasPrefix("CS101") && $0.label.contains("Monday") }?.press()
     }
 
+    private func hasSelection(in hosted: HostedWindow) -> Bool {
+        hosted.elements.contains { $0.isSelected && $0.label.hasPrefix("CS101") }
+    }
+
     // MARK: - Opening it
 
     /// Somebody clicking around is reading the week, which should not narrow under them.
@@ -82,8 +86,10 @@ struct InspectorPanelTests {
         let (hosted, model, engine) = await screen()
         defer { hosted.close() }
         select(in: hosted)
+        await hosted.until { hasSelection(in: hosted) }
+        #expect(hasSelection(in: hosted), "nothing was selected")
+        // Long enough for it to have opened, and asked, if it were going to.
         await hosted.settle()
-        #expect(hosted.elements.contains { $0.isSelected && $0.label.hasPrefix("CS101") }, "nothing was selected")
         #expect(!model.isInspecting)
         #expect(!engine.asked.contains(F.inspect), "a closed panel asked about the block")
     }
@@ -97,6 +103,7 @@ struct InspectorPanelTests {
         #expect(!model.isInspecting, "opened on no selection")
 
         hosted.type(Key.right.0, code: Key.right.1)
+        await hosted.until { hosted.elements.contains { $0.isSelected && $0.label.contains("Monday") } }
         await hosted.settle()
         hosted.type(Key.enter.0, code: Key.enter.1)
         await hosted.until { model.isInspecting }
@@ -241,7 +248,7 @@ struct InspectorPanelTests {
         #expect(hosted.says("Keep every course in the same room"))
 
         hosted.element("Change these on the rules screen")?.press()
-        await hosted.settle()
+        await hosted.until { model.went != nil }
         #expect(model.went == .rules)
     }
 
@@ -249,7 +256,7 @@ struct InspectorPanelTests {
         let (hosted, model, _) = await inspected()
         defer { hosted.close() }
         hosted.elements.first { $0.label.hasPrefix("Pattern: differs") }?.press()
-        await hosted.settle()
+        await hosted.until { model.went != nil }
         #expect(model.went == .pattern(offering: 61))
     }
 
@@ -302,7 +309,9 @@ struct InspectorPanelTests {
         await hosted.until { engine.asked.contains(F.commit) }
         #expect(engine.sent(F.commit)?["duration_slots"] as? Int == 2)
 
-        await hosted.settle()
+        // The fields are disabled until the edit has been read back.
+        await hosted.until { engine.asked.filter { $0 == F.inspect }.count == 2 }
+        await hosted.until { hosted.element("Pinned")?.isEnabled == true }
         hosted.element("Pinned")?.press()
         await hosted.until { engine.asked.contains(F.place) }
         #expect(engine.sent(F.place)?["is_pinned"] as? Bool == true)
@@ -333,7 +342,7 @@ struct InspectorPanelTests {
         ) { picked = $0 }
         let hosted = HostedWindow(list.disabled(true), width: 300, height: 120)
         defer { hosted.close() }
-        await hosted.settle()
+        await hosted.until { hosted.element("Wednesday") != nil }
         hosted.element("Wednesday")?.press()
         #expect(picked == 7)
     }
@@ -447,8 +456,10 @@ struct InspectorPanelTests {
         let blocks = Evaluations.count(.blocks)
         let asked = engine.asked.count
 
+        let placed = engine.asked.filter { $0 == F.place }.count
         hosted.element("Pinned")?.press()
-        await hosted.until { hosted.says("no") }
+        await hosted.until { engine.asked.filter { $0 == F.place }.count > placed }
+        await hosted.until { hosted.element("Pinned")?.isEnabled == true }
         await hosted.settle()
         hosted.element("Length")?.increment()
         await hosted.until { hosted.element("Change anyway") != nil }

@@ -144,7 +144,7 @@ struct SessionInspectorTests {
 
     /// Until something is so: a fixed sleep is a race of its own.
     private func waiting(_ isSo: () -> Bool) async {
-        for _ in 0..<400 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2_000 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     // MARK: - Reading
@@ -162,7 +162,9 @@ struct SessionInspectorTests {
         let inspector = SessionInspector(connection: engine.connection, timetable: 7, term: 1)
         for passed in [2, 4, 5] {
             let task = Task { await inspector.inspect(passed) }
-            try? await Task.sleep(for: .milliseconds(10))
+            // Started, and no more: a sleep, however short, can be outlasted on a busy machine.
+            await Task.yield()
+            #expect(inspector.session == passed)
             task.cancel()
             await task.value
         }
@@ -194,7 +196,7 @@ struct SessionInspectorTests {
             routes["/api/v1/timetables/7/sessions/\(id)"] = (200, F.inspection(["session": F.session(["id": id])]))
         }
         let engine = StubEngine.serve(routes)
-        engine.delay("/api/v1/timetables/7/sessions/2", by: 2)
+        engine.hold("/api/v1/timetables/7/sessions/2")
         let inspector = SessionInspector(connection: engine.connection, timetable: 7, term: 1)
         var clicks: [Task<Void, Never>] = []
         // Each rests long enough to be asked about, and all are in before one is answered.
@@ -204,6 +206,7 @@ struct SessionInspectorTests {
             if id == 2 { await waiting { !engine.asked.isEmpty } }
             try? await Task.sleep(for: .milliseconds(300))
         }
+        engine.release("/api/v1/timetables/7/sessions/2")
         for click in clicks { await click.value }
         #expect(engine.asked == ["/api/v1/timetables/7/sessions/2", "/api/v1/timetables/7/sessions/3"],
                 "the first, and the last, and nothing between: \(engine.asked)")
@@ -226,15 +229,18 @@ struct SessionInspectorTests {
 
     @Test func anAnswerThatArrivesLateIsNotShownForAnotherBlock() async {
         let engine = StubEngine.serve(F.routes)
-        engine.delay(F.inspect, by: 0.3)
-        engine.delay("/api/v1/timetables/7/sessions/3", by: 0.3)
+        engine.hold(F.inspect)
+        engine.hold("/api/v1/timetables/7/sessions/3")
         let inspector = SessionInspector(connection: engine.connection, timetable: 7, term: 1)
         // Not cancelled: an answer already on its way, as after an edit.
         async let first: Void = inspector.inspect(1)
         await waiting { !engine.asked.isEmpty }
         async let second: Void = inspector.inspect(3)
+        await waiting { inspector.session == 3 }
+        engine.release(F.inspect)
         await first
         #expect(inspector.inspection == nil, "the block left is described as the block reached")
+        engine.release("/api/v1/timetables/7/sessions/3")
         await second
         #expect(inspector.inspection?.session.id == 3)
     }

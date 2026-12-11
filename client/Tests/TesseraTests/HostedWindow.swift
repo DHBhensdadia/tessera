@@ -55,22 +55,24 @@ final class HostedWindow {
     func close() { window.orderOut(nil) }
 
     /// Let the view catch up: layout, tasks, and anything asked of the stub engine.
+    ///
+    /// Counted in turns of the main thread as well as in seconds, here and in `until`. Other
+    /// tests hold that thread for seconds at a time, and time that passes while it is held is
+    /// time in which nothing here could have happened.
     func settle(_ seconds: TimeInterval = 0.4) async {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            window.contentView?.layoutSubtreeIfNeeded()
-            try? await Task.sleep(for: .milliseconds(20))
-        }
+        await until(seconds) { false }
     }
 
     /// Wait for something to become true, so a slow machine is slow rather than wrong.
     @discardableResult
     func until(_ seconds: TimeInterval = 5, _ isTrue: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+        var turns = Int(seconds / 0.02)
+        while turns > 0 || Date() < end {
             window.contentView?.layoutSubtreeIfNeeded()
             if isTrue() { return true }
             try? await Task.sleep(for: .milliseconds(20))
+            turns -= 1
         }
         return isTrue()
     }

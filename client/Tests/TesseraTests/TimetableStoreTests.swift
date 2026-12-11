@@ -20,9 +20,25 @@ final class StubEngine: URLProtocol {
         var sent: [String: String] = [:]
         /// Answers that replace others once a request has been made: what is true after an edit.
         var after: [String: [String: (status: Int, body: Data)]] = [:]
-        /// How long to sit on an answer, for tests about one overtaking another.
-        var delays: [String: TimeInterval] = [:]
+        /// Routes whose next answer is to be kept back, and the answers being kept.
+        var holding: Set<String> = []
+        var held: [String: Answer] = [:]
     }
+
+    /// An answer kept back. Given on the loading thread it was asked on, whoever releases it.
+    struct Answer: @unchecked Sendable {
+        let engine: StubEngine
+        let thread: Thread
+
+        func give() {
+            engine.perform(
+                #selector(StubEngine.reply), on: thread, with: nil, waitUntilDone: false,
+                modes: [RunLoop.Mode.default.rawValue, RunLoop.Mode.common.rawValue]
+            )
+        }
+    }
+
+    private var found: (status: Int, body: Data)?
 
     /// One book per stub, keyed by a header its session sends, so tests that each serve their
     /// own engine can run side by side without reading each other's requests.
@@ -54,8 +70,19 @@ final class StubEngine: URLProtocol {
             StubEngine.books.withLock { $0[id, default: Book()].after[key] = encoded }
         }
 
-        func delay(_ key: String, by seconds: TimeInterval) {
-            StubEngine.books.withLock { $0[id, default: Book()].delays[key] = seconds }
+        /// Keep back the next answer to `key` until it is released, for tests about one answer
+        /// overtaking another. Held rather than delayed, for two reasons: how long is long
+        /// enough depends on the machine, and every stub in the process is answered on one
+        /// thread, so a stub that slept made all the others wait.
+        func hold(_ key: String) {
+            StubEngine.books.withLock { _ = $0[id, default: Book()].holding.insert(key) }
+        }
+
+        func release(_ key: String) {
+            StubEngine.books.withLock { books -> Answer? in
+                books[id]?.holding.remove(key)
+                return books[id]?.held.removeValue(forKey: key)
+            }?.give()
         }
     }
 
@@ -83,19 +110,27 @@ final class StubEngine: URLProtocol {
         let key = (method == "GET" ? "" : method + " ") + url.path + (url.query.map { "?" + $0 } ?? "")
         let id = request.value(forHTTPHeaderField: Self.header) ?? ""
         let sent = Self.body(of: request)
-        let (found, delay) = Self.books.withLock { books -> ((status: Int, body: Data)?, TimeInterval) in
+        let answer = Answer(engine: self, thread: .current)
+        // What it says is settled when it is asked, held or not: that is what makes it stale.
+        let (found, isHeld) = Self.books.withLock { books -> ((status: Int, body: Data)?, Bool) in
             var book = books[id, default: Book()]
+            defer { books[id] = book }
             book.asked.append(key)
             if let sent { book.sent[key] = sent }
             let found = book.routes[key]
             if let after = book.after[key] { book.routes.merge(after) { $1 } }
-            books[id] = book
-            return (found, book.delays[key] ?? 0)
+            guard book.holding.remove(key) != nil else { return (found, false) }
+            book.held[key] = answer
+            return (found, true)
         }
-        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        self.found = found
+        if !isHeld { reply() }
+    }
+
+    @objc private func reply() {
         let (status, body) = found ?? (404, Data(#"{"title":"Not Found","status":404}"#.utf8))
         let response = HTTPURLResponse(
-            url: url, statusCode: status, httpVersion: "HTTP/1.1",
+            url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": status < 400 ? "application/json" : "application/problem+json"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -307,7 +342,7 @@ struct TimetableStoreTests {
 
     /// Until something is so, for the races: a fixed sleep is a race of its own.
     private func waiting(_ isSo: () -> Bool) async {
-        for _ in 0..<200 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2_000 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
     }
 
     /// A grid asked for before an edit and answered after it is a picture of a timetable that
@@ -315,7 +350,7 @@ struct TimetableStoreTests {
     @Test func aGridReadBeforeAnEditIsNotShownAfterIt() async {
         let (store, engine) = await loaded()
         let room = "/api/v1/timetables/7/grid?pivot=room"
-        engine.delay(room, by: 0.3)
+        engine.hold(room)
         engine.after(room, [room: (200, TimetableFixture.grid("room", [
             TimetableFixture.column(31, "LH-101", [TimetableFixture.cell(session: 9, at: 6, course: "CS101")]),
         ], report: Self.after(penalty: 3)))])
@@ -323,10 +358,10 @@ struct TimetableStoreTests {
         async let pivoted: Void = store.select(.room)
         await waiting { engine.asked.contains(room) }
         // The edit lands while the room pivot's old answer is on its way, and is read back
-        // quickly: the old answer is the *last* to arrive, so nothing later covers it up.
-        engine.delay(room, by: 0)
-        async let edited: Void = store.refresh()
-        _ = await (pivoted, edited)
+        // first: the old answer is the *last* to arrive, so nothing later covers it up.
+        await store.refresh()
+        engine.release(room)
+        await pivoted
 
         #expect(store.pivot == .room)
         #expect(store.blocks.map(\.id) == [9], "the grid is the one read before the edit")
@@ -337,11 +372,12 @@ struct TimetableStoreTests {
     @Test func aRefreshDoesNotUndoAPivot() async {
         let (store, engine) = await loaded()
         let group = "/api/v1/timetables/7/grid?pivot=group"
-        engine.delay(group, by: 0.3)
+        engine.hold(group)
         async let edited: Void = store.refresh()
         // Asked for twice — once to open, once to refresh — before the pivot changes.
         await waiting { engine.asked.filter { $0 == group }.count == 2 }
         await store.select(.room)
+        engine.release(group)
         await edited
         #expect(store.pivot == .room)
         #expect(store.current?.name == "LH-101")
