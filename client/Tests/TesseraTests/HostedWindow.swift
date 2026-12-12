@@ -52,7 +52,19 @@ final class HostedWindow {
         window.orderFrontRegardless()
     }
 
-    func close() { window.orderOut(nil) }
+    /// Take it down, and whatever it has open with it.
+    ///
+    /// Hiding it is not enough. A popover left open keeps its window alive after the test is
+    /// over, with a whole screen in it that still draws, and the count of those drawings is
+    /// one number for the process.
+    func close() {
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+            child.close()
+        }
+        window.contentView = nil
+        window.close()
+    }
 
     /// Let the view catch up: layout, tasks, and anything asked of the stub engine.
     ///

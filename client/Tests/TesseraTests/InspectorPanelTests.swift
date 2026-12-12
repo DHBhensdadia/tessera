@@ -455,23 +455,35 @@ struct InspectorPanelTests {
         await hosted.settle()
         let blocks = Evaluations.count(.blocks)
         let asked = engine.asked.count
+        // Which step it was, because *twice* on a machine nobody can look at is not much to go on.
+        var redrawn: [String] = []
+        var counted = blocks
+        func after(_ step: String) {
+            let now = Evaluations.count(.blocks)
+            if now != counted { redrawn.append("\(step): \(now - counted)") }
+            counted = now
+        }
 
         let placed = engine.asked.filter { $0 == F.place }.count
         hosted.element("Pinned")?.press()
         await hosted.until { engine.asked.filter { $0 == F.place }.count > placed }
         await hosted.until { hosted.element("Pinned")?.isEnabled == true }
         await hosted.settle()
+        after("a move refused")
         hosted.element("Length")?.increment()
         await hosted.until { hosted.element("Change anyway") != nil }
+        after("an edit asking to be confirmed")
         hosted.element("Cancel")?.press()
         await hosted.settle()
+        after("an edit cancelled")
         hosted.elements.first { $0.label.hasPrefix("CS110") }?.press()
         await hosted.until { engine.asked.contains("/api/v1/timetables/7/sessions/3") }
         await hosted.settle()
+        after("another block selected")
 
         #expect(engine.asked.count >= asked + 3, "nothing happened, so this proves nothing about the blocks")
         #expect(Evaluations.count(.blocks) == blocks,
-                "the panel redrew the blocks \(Evaluations.count(.blocks) - blocks) times")
+                "the panel redrew the blocks \(Evaluations.count(.blocks) - blocks) times — \(redrawn)")
     }
 
     /// The guard on the guard, as in the grid's own suite: the blocks do redraw when an edit
